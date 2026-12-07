@@ -101,7 +101,8 @@ export interface Context {
   randomId: () => string;
   // Public origin of this Worker, for alert links; null until the dashboard has been opened once.
   linkBase: string | null;
-  // Optional incremental persistence hook called after each product step and before/after restock delivery.
+  // Optional persistence hook, called mid-check once a product's step had outside effects
+  // (a reservation, a release, an alert) so a crash cannot lose them.
   persist?: (state: State) => Promise<void>;
 }
 
@@ -335,6 +336,7 @@ export async function tick(ctx: Context, prev: State): Promise<State> {
         cartItem: listing.cartItem,
         checkedAt: ctx.now(),
       };
+      const before = ps.watch;
       const outcome = await step(ctx, state, look, ps.watch);
       ps.watch = outcome.watch;
       if (ps.watch.kind === "alerted" && !ps.watch.delivered) {
@@ -343,10 +345,13 @@ export async function tick(ctx: Context, prev: State): Promise<State> {
         await ctx.persist?.(state);
         ps.watch = await deliverRestock(ctx, state, look, ps.watch, outcome.failure);
       }
+      // A step that reserved, released or alerted touched the shop or a phone: save that before
+      // the next product. A quiet look changes nothing worth a write until the end of the check.
+      if (ps.watch !== before) await ctx.persist?.(state);
     } catch (err) {
       errors.push(`${productLabel(url)}: ${errorText(err)}`);
+      await ctx.persist?.(state);
     }
-    await ctx.persist?.(state);
   }
   // After the looks: they tell which shop takes reservations, and so where the cookie belongs.
   try {

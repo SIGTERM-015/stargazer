@@ -568,7 +568,9 @@
       "use strict";
 
       const INTERVALS = [15, 30, 60, 120, 300];
-      const POLL_MS = 10_000;
+      // The dashboard refreshes right after each look, and at least this often otherwise.
+      const POLL_MAX_MS = 60_000;
+      const POLL_MIN_MS = 5_000;
       const TABS = ["log", "channels", "shop", "activity"];
       // Settings each channel needs before it can send (mirrors CHANNELS in src/config.ts).
       const REQUIRED = {
@@ -865,16 +867,29 @@
 
       function startTimers() {
         stopTimers();
-        state.pollTimer = window.setInterval(() => {
-          if (document.visibilityState === "visible") fetchStatus(true);
-        }, POLL_MS);
+        schedulePoll();
         state.tickTimer = window.setInterval(() => {
           if (state.status && document.visibilityState === "visible") updateLiveTimes();
         }, 1000);
       }
 
+      // A look only changes things on the server, so ask again just after the next one is due.
+      function schedulePoll() {
+        if (state.pollTimer !== null) clearTimeout(state.pollTimer);
+        const next = state.status?.nextCheckAt;
+        const wait = next != null ? next - nowMs() + 2_000 : POLL_MAX_MS;
+        state.pollTimer = window.setTimeout(
+          async () => {
+            state.pollTimer = null;
+            if (document.visibilityState === "visible") await fetchStatus(true);
+            if (state.pollTimer === null && state.tickTimer !== null) schedulePoll();
+          },
+          Math.min(POLL_MAX_MS, Math.max(POLL_MIN_MS, wait)),
+        );
+      }
+
       function stopTimers() {
-        if (state.pollTimer !== null) clearInterval(state.pollTimer);
+        if (state.pollTimer !== null) clearTimeout(state.pollTimer);
         if (state.tickTimer !== null) clearInterval(state.tickTimer);
         state.pollTimer = state.tickTimer = null;
       }

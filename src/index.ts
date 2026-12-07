@@ -116,18 +116,25 @@ export class Stargazer extends DurableObject<Env> {
     const r = await this.resolved();
     const now = Date.now();
     let next = now + (delayMs ?? (r.config?.intervalSeconds ?? 60) * 1000);
-    // Start and end a pause on time rather than up to one interval late.
     const pause = upgrade(await this.ctx.storage.get("state")).pause;
-    for (const edge of [pause?.from, pause?.until]) if (edge && edge > now) next = Math.min(next, edge);
+    // While paused there is nothing to look at: sleep through it. Otherwise start a pause on time
+    // rather than up to one interval late.
+    if (pause && pause.from <= now && pause.until > now) next = pause.until;
+    else if (pause && pause.from > now) next = Math.min(next, pause.from);
     await this.ctx.storage.setAlarm(next);
   }
 
   async alarm(): Promise<void> {
-    await this.check();
-    await this.schedule();
+    // The next look is booked even when this one failed, so the loop never stops by itself.
+    try {
+      await this.check();
+    } finally {
+      await this.schedule();
+    }
   }
 
-  // Called every minute by the cron trigger, so checks start after a deploy without a visit.
+  // Called hourly by the cron trigger: starts the loop after the first deploy without a visit,
+  // and restarts it should the alarm ever be lost.
   async ensureScheduled(): Promise<void> {
     if ((await this.ctx.storage.getAlarm()) === null) await this.schedule(1000);
   }
@@ -139,8 +146,10 @@ export class Stargazer extends DurableObject<Env> {
     });
   }
 
-  async rememberOrigin(origin: string): Promise<void> {
+  /** The dashboard's status, also remembering the public origin it was opened at for alert links. */
+  async dashboard(origin: string): Promise<Status> {
     if ((await this.ctx.storage.get<string>("linkBase")) !== origin) await this.ctx.storage.put("linkBase", origin);
+    return this.status();
   }
 
   async status(): Promise<Status> {
@@ -430,11 +439,10 @@ async function api(request: Request, env: Env, stub: DurableObjectStub<Stargazer
   }
   if (!(await hasSession(request, password))) throw new HttpError(401, "sign in first");
 
-  await stub.rememberOrigin(new URL(request.url).origin);
   const route = `${request.method} ${path}`;
   switch (route) {
     case "GET /api/status":
-      return json(await stub.status());
+      return json(await stub.dashboard(new URL(request.url).origin));
     case "GET /api/catalog":
       return json(unwrap(await stub.catalog()));
     case "GET /api/adapters":
