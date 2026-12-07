@@ -8,7 +8,7 @@
   "observability": { "enabled": true },
   // The cron only makes sure the check loop is running; the loop itself is a Durable Object
   // alarm, so it can run every 15 s (INTERVAL_SECONDS).
-  "triggers": { "crons": ["* * * * *"] },
+  "triggers": { "crons": ["0 * * * *"] },
   "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": true }],
   "durable_objects": { "bindings": [{ "name": "STARGAZER", "class_name": "Stargazer" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Stargazer"] }],

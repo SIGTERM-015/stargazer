@@ -18,7 +18,7 @@ in your cart** and **wakes you up** on every channel you set up. Tap the alert a
 optional userscript, you land on a checkout that is already filled in: solve the CAPTCHA, pay, done.
 
 It is one Cloudflare Worker with a Durable Object: no server to keep alive, no database to run, and
-it fits in the allowance of the Workers Paid plan.
+it runs on the **free Workers plan** (see [Cost](#cost)).
 
 <p align="center">
   <img src="assets/dashboard.png" alt="The stargazer dashboard: an observing log with one entry per product, on desktop (light) and phone (dark)" width="100%">
@@ -177,15 +177,15 @@ flowchart LR
 ```
 
 - **One Durable Object** holds the state and runs the check loop on an alarm, so checks, dashboard
-  edits and alert links never race. A once-a-minute cron only makes sure the loop is running.
+  edits and alert links never race. An hourly cron only makes sure the loop is running.
 - **Alert links** (`/go/<token>`) are unguessable, single-purpose and work without signing in: they
   mark the alert as handled, release stargazer's own hold, and redirect to the product with a
   one-hour claim for the userscript in the URL fragment.
 - **The dashboard session** is an HMAC-signed, HttpOnly, SameSite=Strict cookie keyed by
   `ADMIN_PASSWORD`. Failed logins are rate limited per client.
 - **Pausing** (`PUT /api/pause`) skips checks entirely, so nothing is reserved or alerted. When a
-  pause begins, running alerts are cancelled and stargazer's own holds released; the alarm fires
-  exactly at the pause's start and end.
+  pause begins, running alerts are cancelled and stargazer's own holds released. The alarm fires
+  exactly at the pause's start, then sleeps until its end: a paused stargazer uses no CPU at all.
 - **Every outside call** (shop, notification services) has a timeout, and the alert is persisted
   before it is sent, so a crash never sends it twice.
 
@@ -193,9 +193,30 @@ The JSON API the dashboard and the userscript use is documented in [`src/api.ts`
 
 ### Cost
 
-A check takes about 3 ms of CPU. At the 15-second interval that is about 175,000 checks a month,
-far inside the Workers Paid plan's included 10 M requests, 30 M CPU-ms and 1 M Durable Object
-requests.
+stargazer fits in the **free Workers plan**. A look at a product costs well under a millisecond of
+CPU; a whole check, with its single storage write, a few milliseconds. For two watched
+products:
+
+| Free plan limit | Every 60 s (default) | Every 15 s (fastest) |
+|---|---|---|
+| 100,000 requests a day (Workers and Durable Objects) | ~1,500 | ~5,800 |
+| 100,000 storage rows written a day | ~2,900 | ~11,500 |
+| 13,000 GB-s of Durable Object duration a day | well under 1,000 | well under 2,000 |
+| 10 ms CPU per request | a few ms per check | the same |
+
+Dashboard visits add a request each time the open dashboard refreshes, which it does just after
+every check. A pause costs nothing: the alarm sleeps until the pause ends.
+
+Where the free plan runs out:
+
+- **Products per check.** A free invocation may make 50 outgoing requests. Each product is one,
+  each alert adds one per channel, and the `next-cart` adapter fetches up to about 20 more when it
+  has to find a shop's cart action again after a redeploy. Keep it to around 20 products, or move
+  to Workers Paid (10,000).
+- **Email** only reaches [verified addresses](https://developers.cloudflare.com/email-service/configuration/destination-addresses/)
+  on the free plan.
+
+On Workers Paid everything above is a rounding error of the included allowance.
 
 ## Supported shops
 

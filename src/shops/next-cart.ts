@@ -25,12 +25,19 @@ function formatPrice(cents: number, currency: string): string {
 }
 
 const PRODUCT =
-  /\{"productId":"([0-9a-f-]{36})","slug":"([^"]+)","name":"((?:[^"\\]|\\.)*)","priceCents":(\d+),"currency":"([A-Z]{3})","stock":(\d+),"maxPerOrder":(null|\d+)(?:,"imagePath":"([^"]+)")?/g;
+  /\{"productId":"([0-9a-f-]{36})","slug":"([^"]+)","name":"((?:[^"\\]|\\.)*)","priceCents":(\d+),"currency":"([A-Z]{3})","stock":(\d+),"maxPerOrder":(null|\d+)(?:,"imagePath":"([^"]+)")?/;
+
+// The product record sits in a ~300-byte stretch of a ~70 KB page. Jumping to each `productId`
+// and parsing only that stretch keeps a look well under a millisecond of CPU, and pages from other
+// platforms (no `productId` at all) are turned down after a single scan.
+const RECORD_BYTES = 1024;
 
 function read(page: Page): Listing | null {
   const slug = lastSegment(page.url);
-  for (const m of unescape(page.html).matchAll(PRODUCT)) {
-    if (m[2] !== slug) continue;
+  const { html } = page;
+  for (let at = html.indexOf("productId"); at !== -1; at = html.indexOf("productId", at + 1)) {
+    const m = PRODUCT.exec(unescape(html.slice(Math.max(0, at - 3), at + RECORD_BYTES)));
+    if (!m || m[2] !== slug) continue;
     const stock = Number(m[6]);
     return {
       name: m[3],

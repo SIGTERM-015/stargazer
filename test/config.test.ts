@@ -108,3 +108,15 @@ test("reads the catalog from the storefront payload", () => {
     /no adapter recognises shop\.example/,
   );
 });
+
+test("a product page with several product records is read by its own slug", () => {
+  const record = (slug: string, stock: number) =>
+    `{\\"productId\\":\\"7801c0a9-69ae-4084-8838-59dd33f60fa${stock}\\",\\"slug\\":\\"${slug}\\",\\"name\\":\\"${slug}\\",\\"priceCents\\":5000,\\"currency\\":\\"EUR\\",\\"stock\\":${stock},\\"maxPerOrder\\":2}`;
+  const html = `<script>self.__next_f.push([1,"${record("related-thing", 7)}${"x".repeat(5000)}${record("comet-dust-candle", 3)}"])</script>`;
+  const { adapter, listing } = readPage({ url: new URL("https://shop.example/es/shop/comet-dust-candle"), html }, []);
+  assert.equal(adapter.id, "next-cart");
+  assert.deepEqual(
+    [listing.name, listing.stock, listing.cartItem?.maxPerOrder, listing.imageUrl],
+    ["comet-dust-candle", 3, 2, null],
+  );
+});

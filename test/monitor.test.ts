@@ -489,6 +489,20 @@ test("incremental persist saves alerted state with delivered:false before sendin
   assert.deepEqual(sentCountAtPersist, [0, 1]);
 });
 
+test("a quiet check is saved once, by the caller, not after every product", async () => {
+  const w = new World();
+  let persists = 0;
+  const ctx = {
+    ...w.context({ PRODUCTS: `${PRODUCT_URL}\n${OTHER_URL}`, STOCK_RULES: OTHER_RULE }),
+    persist: async () => void persists++,
+  };
+  let state = await w.run(ctx, start());
+  state = await w.run(ctx, state);
+  assert.equal(persists, 0);
+  assert.equal(state.products[PRODUCT_URL].seen?.stock, 0);
+  assert.equal(state.products[OTHER_URL].seen?.available, false);
+});
+
 test("serializer runs operations in order and never poisons the chain on rejection", async () => {
   const serialize = createSerializer();
   const order: string[] = [];
