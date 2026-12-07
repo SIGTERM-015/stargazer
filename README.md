@@ -31,6 +31,7 @@ it fits in the allowance of the Workers Paid plan.
 - [Configuration](#configuration)
 - [Notification channels](#notification-channels)
 - [From restock to paid](#from-restock-to-paid)
+- [Pausing](#pausing)
 - [How it works](#how-it-works)
 - [Supported shops](#supported-shops)
 - [Development](#development)
@@ -46,7 +47,7 @@ it fits in the allowance of the Workers Paid plan.
 | **A dashboard with character** | An observing notebook at the Worker's URL: live stock, holds with countdowns, a product picker fed by the shop's catalog, per-channel tests, activity log. Light and dark, works on a phone. |
 | **Fast** | Checks run on a Durable Object alarm, every 15 s to 5 min. |
 | **Self-healing** | Finds the shop's add-to-cart action again after a redeploy, warns when your cart cookie expires, tells you when the shop has been unreachable for 15 minutes. |
-| **Pause when you can't act** | Pause observing for a few hours or between two dates (a night, a holiday). Running alerts stop ringing, and anything still in stock is reported when the pause ends. |
+| **Pause when you can't act** | [Pause](docs/pause.md) for a few hours or between two dates (a night, a holiday). Running alerts stop ringing, and anything still in stock is reported when the pause ends. |
 | **Configurable from anywhere** | Every setting can be a Worker variable or be set from the dashboard; the dashboard wins. |
 | **English or Spanish** | Notifications in either language. |
 
@@ -150,6 +151,13 @@ either) and an alert link:
 
 Install it from the dashboard under **Shop → Checkout**. The full walkthrough, security notes and
 troubleshooting are in [docs/checkout.md](docs/checkout.md).
+
+## Pausing
+
+Press **Pause** in the dashboard to stop observing for 1 hour up to a week, or between two dates.
+While paused stargazer does not touch the shop or notify you; when the pause begins, running alerts
+stop ringing. Anything still in stock is reported as soon as it ends. Details and the API are in
+[docs/pause.md](docs/pause.md).
 
 ## How it works
 
