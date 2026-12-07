@@ -1,0 +1,30 @@
+{
+  "name": "stargazer",
+  "version": "1.0.0",
+  "description": "Restock watcher for Cloudflare Workers: reserves the item the moment it is back in stock and wakes you up.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "check": "tsc --noEmit && prettier --check \"src/**/*.ts\" \"test/**/*.ts\" && node --test test/*.test.ts",
+    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\""
+  },
+  "cloudflare": {
+    "bindings": {
+      "ADMIN_PASSWORD": {
+        "description": "Password for the stargazer dashboard. Generate one with `openssl rand -base64 18`; every other setting is configured from the dashboard."
+      }
+    }
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "@types/node": "^26.6.11",
+    "prettier": "^3.10.2",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.171.1"
+  }
+}

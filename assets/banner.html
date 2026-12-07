@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=1280, initial-scale=1.0" />
+  <title>stargazer — README banner</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600&family=Inter:wght@300;400;500&display=swap"
+    rel="stylesheet"
+  />
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html,
+    body {
+      width: 1280px;
+      height: 360px;
+      overflow: hidden;
+      background: transparent;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    .banner {
+      position: relative;
+      width: 1280px;
+      height: 360px;
+      border-radius: 16px;
+      overflow: hidden;
+      background:
+        radial-gradient(ellipse 62% 110% at 81% 45%, rgba(46, 40, 112, 0.78) 0%, rgba(22, 22, 62, 0.36) 44%, transparent 74%),
+        radial-gradient(ellipse 46% 72% at 14% 88%, rgba(26, 30, 74, 0.42) 0%, transparent 68%),
+        linear-gradient(122deg, #060813 0%, #0B0D1F 36%, #131435 72%, #1B1842 100%);
+      display: flex;
+      align-items: center;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+
+    /* Crisp hairline frame so the rounded banner edges read cleanly on GitHub light and dark themes */
+    .banner::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: 16px;
+      border: 1px solid rgba(232, 194, 122, 0.18);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    /* Subtle night-sky nebula warmth & vertical depth vignette */
+    .atmosphere {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(circle at 80.5% 43.5%, rgba(232, 194, 122, 0.2) 0%, rgba(232, 194, 122, 0.065) 16%, transparent 40%),
+        radial-gradient(ellipse 48% 42% at 68% 66%, rgba(90, 102, 186, 0.14) 0%, transparent 64%),
+        linear-gradient(180deg, rgba(5, 6, 15, 0.24) 0%, transparent 24%, transparent 76%, rgba(4, 5, 13, 0.46) 100%);
+      z-index: 1;
+    }
+
+    svg.sky {
+      position: absolute;
+      inset: 0;
+      width: 1280px;
+      height: 360px;
+      z-index: 2;
+      pointer-events: none;
+    }
+
+    .content {
+      position: relative;
+      z-index: 5;
+      padding-left: 88px;
+      margin-top: -10px;
+      max-width: 680px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+    }
+
+    .wordmark {
+      font-family: "Cormorant Garamond", Georgia, serif;
+      font-weight: 500;
+      font-size: 86px;
+      line-height: 0.94;
+      letter-spacing: 0.16em;
+      color: #F7F3EA;
+      text-shadow: 0 2px 28px rgba(232, 194, 122, 0.14);
+      margin-bottom: 24px;
+      margin-left: -2px;
+    }
+
+    .rule {
+      width: 84px;
+      height: 1px;
+      background: linear-gradient(90deg, #E8C27A 0%, rgba(232, 194, 122, 0.14) 100%);
+      margin-bottom: 20px;
+    }
+
+    .tagline {
+      font-family: "Inter", sans-serif;
+      font-weight: 400;
+      font-size: 21px;
+      line-height: 1.35;
+      letter-spacing: 0.012em;
+      color: rgba(244, 242, 250, 0.95);
+      margin-bottom: 9px;
+    }
+
+    .subline {
+      font-family: "Inter", sans-serif;
+      font-weight: 300;
+      font-size: 15px;
+      line-height: 1.48;
+      letter-spacing: 0.025em;
+      color: rgba(196, 203, 232, 0.84);
+    }
+
+    .subline .dot {
+      display: inline-block;
+      color: rgba(232, 194, 122, 0.72);
+      margin: 0 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="banner">
+    <div class="atmosphere"></div>
+
+    <svg
+      id="sky"
+      class="sky"
+      viewBox="0 0 1280 360"
+      width="1280"
+      height="360"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <defs>
+        <!-- Soft radial halo for the target restock star -->
+        <radialGradient id="targetHaloWide" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#FFF0CB" stop-opacity="0.52" />
+          <stop offset="20%" stop-color="#E8C27A" stop-opacity="0.28" />
+          <stop offset="48%" stop-color="#E8C27A" stop-opacity="0.09" />
+          <stop offset="76%" stop-color="#B99352" stop-opacity="0.025" />
+          <stop offset="100%" stop-color="#E8C27A" stop-opacity="0" />
+        </radialGradient>
+
+        <radialGradient id="targetHaloCore" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#FFFFFF" stop-opacity="1" />
+          <stop offset="32%" stop-color="#FFF5DC" stop-opacity="0.95" />
+          <stop offset="68%" stop-color="#E8C27A" stop-opacity="0.4" />
+          <stop offset="100%" stop-color="#E8C27A" stop-opacity="0" />
+        </radialGradient>
+
+        <radialGradient id="nodeGlow" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#FFF7E2" stop-opacity="0.95" />
+          <stop offset="42%" stop-color="#E8C27A" stop-opacity="0.42" />
+          <stop offset="100%" stop-color="#E8C27A" stop-opacity="0" />
+        </radialGradient>
+
+        <linearGradient id="constellationLine" x1="720" y1="180" x2="1200" y2="180" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#E8C27A" stop-opacity="0.18" />
+          <stop offset="45%" stop-color="#E8C27A" stop-opacity="0.52" />
+          <stop offset="65%" stop-color="#FFE6B0" stop-opacity="0.78" />
+          <stop offset="100%" stop-color="#E8C27A" stop-opacity="0.26" />
+        </linearGradient>
+
+        <linearGradient id="orbitalStroke" x1="870" y1="12" x2="1190" y2="302" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#E8C27A" stop-opacity="0.04" />
+          <stop offset="48%" stop-color="#E8C27A" stop-opacity="0.17" />
+          <stop offset="100%" stop-color="#E8C27A" stop-opacity="0.03" />
+        </linearGradient>
+      </defs>
+
+      <!-- Subtle celestial coordinate rings framing the target star -->
+      <g id="celestial-guides">
+        <circle cx="1030" cy="156" r="148" fill="none" stroke="url(#orbitalStroke)" stroke-width="0.9" stroke-dasharray="2 6" />
+        <circle cx="1030" cy="156" r="98" fill="none" stroke="rgba(232,194,122,0.13)" stroke-width="0.75" />
+        <circle cx="1030" cy="156" r="48" fill="none" stroke="rgba(232,194,122,0.2)" stroke-width="0.7" stroke-dasharray="1.5 4.5" />
+        <!-- Delicate degree ticks on middle ring -->
+        <line x1="1030" y1="54" x2="1030" y2="62" stroke="rgba(232,194,122,0.32)" stroke-width="0.85" />
+        <line x1="1030" y1="250" x2="1030" y2="258" stroke="rgba(232,194,122,0.32)" stroke-width="0.85" />
+        <line x1="928" y1="156" x2="936" y2="156" stroke="rgba(232,194,122,0.32)" stroke-width="0.85" />
+        <line x1="1124" y1="156" x2="1132" y2="156" stroke="rgba(232,194,122,0.32)" stroke-width="0.85" />
+      </g>
+
+      <!-- Deterministic starfield populated by inline seeded PRNG -->
+      <g id="starfield"></g>
+
+      <!-- Faint gold constellation on the right -->
+      <g id="constellation">
+        <g stroke="url(#constellationLine)" stroke-width="1.05" stroke-linecap="round" fill="none">
+          <!-- Graceful constellation chain culminating at the target star -->
+          <line x1="744" y1="256" x2="824" y2="196" opacity="0.54" />
+          <line x1="824" y1="196" x2="912" y2="232" opacity="0.62" />
+          <line x1="912" y1="232" x2="950" y2="120" opacity="0.68" />
+          <line x1="950" y1="120" x2="1030" y2="156" opacity="0.88" />
+          <line x1="1030" y1="156" x2="1112" y2="90" opacity="0.78" />
+          <line x1="1030" y1="156" x2="1140" y2="220" opacity="0.66" />
+          <line x1="1140" y1="220" x2="1206" y2="178" opacity="0.48" />
+          <!-- Faint astronomical triangulation chords -->
+          <line x1="824" y1="196" x2="950" y2="120" opacity="0.24" stroke-dasharray="2 4" />
+          <line x1="912" y1="232" x2="1030" y2="156" opacity="0.3" />
+        </g>
+
+        <!-- Constellation member stars -->
+        <g id="constellation-nodes">
+          <circle cx="744" cy="256" r="7" fill="url(#nodeGlow)" opacity="0.52" />
+          <circle cx="744" cy="256" r="1.9" fill="#F8E7C2" />
+
+          <circle cx="824" cy="196" r="9.5" fill="url(#nodeGlow)" opacity="0.68" />
+          <circle cx="824" cy="196" r="2.4" fill="#FFF3D6" />
+
+          <circle cx="912" cy="232" r="8.5" fill="url(#nodeGlow)" opacity="0.62" />
+          <circle cx="912" cy="232" r="2.2" fill="#F7E4BC" />
+
+          <circle cx="950" cy="120" r="11" fill="url(#nodeGlow)" opacity="0.76" />
+          <circle cx="950" cy="120" r="2.6" fill="#FFF5DF" />
+
+          <circle cx="1112" cy="90" r="10.5" fill="url(#nodeGlow)" opacity="0.74" />
+          <circle cx="1112" cy="90" r="2.5" fill="#FFF4DC" />
+
+          <circle cx="1140" cy="220" r="9" fill="url(#nodeGlow)" opacity="0.64" />
+          <circle cx="1140" cy="220" r="2.2" fill="#F6E2B8" />
+
+          <circle cx="1206" cy="178" r="7" fill="url(#nodeGlow)" opacity="0.5" />
+          <circle cx="1206" cy="178" r="1.8" fill="#ECD3A0" />
+        </g>
+
+        <!-- Bright target star (the restock moment) at (1030, 156) -->
+        <g id="target-star" transform="translate(1030, 156)">
+          <!-- Wide golden atmospheric bloom -->
+          <circle cx="0" cy="0" r="86" fill="url(#targetHaloWide)" />
+          <!-- Inner luminous core bloom -->
+          <circle cx="0" cy="0" r="23" fill="url(#targetHaloCore)" />
+          <!-- Crisp 4-point diffraction spikes -->
+          <path
+            d="M 0 -34 L 1.7 -2.3 L 34 0 L 1.7 2.3 L 0 34 L -1.7 2.3 L -34 0 L -1.7 -2.3 Z"
+            fill="#FFF8EA"
+            opacity="0.94"
+          />
+          <!-- Secondary diagonal flare -->
+          <path
+            d="M 0 -15 L 0.9 -1.1 L 15 0 L 0.9 1.1 L 0 15 L -0.9 1.1 L -15 0 L -0.9 -1.1 Z"
+            transform="rotate(45)"
+            fill="#E8C27A"
+            opacity="0.7"
+          />
+          <!-- Pure bright star core -->
+          <circle cx="0" cy="0" r="3.6" fill="#FFFFFF" />
+        </g>
+      </g>
+    </svg>
+
+    <div class="content">
+      <h1 class="wordmark">stargazer</h1>
+      <div class="rule"></div>
+      <p class="tagline">Restock watcher for Cloudflare Workers</p>
+      <p class="subline">Watches the shelf. Holds the item. Wakes you up.</p>
+    </div>
+  </div>
+
+  <script>
+    // Deterministic seeded PRNG (Mulberry32) so every render is bit-identical
+    (function populateStarfield() {
+      function mulberry32(seed) {
+        let a = seed >>> 0;
+        return function () {
+          a |= 0;
+          a = (a + 0x6d2b79f5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      const rand = mulberry32(0x57a9a2e9);
+      const ns = "http://www.w3.org/2000/svg";
+      const field = document.getElementById("starfield");
+
+      const totalStars = 205;
+      for (let i = 0; i < totalStars; i++) {
+        const x = rand() * 1280;
+        const y = rand() * 360;
+
+        // Keep text area quieter so typography reads cleanly
+        const inTextZone = x > 60 && x < 630 && y > 72 && y < 292;
+        if (inTextZone && rand() < 0.76) continue;
+
+        // Keep immediate proximity to target star uncluttered
+        const dx = x - 1030;
+        const dy = y - 156;
+        if (dx * dx + dy * dy < 36 * 36) continue;
+
+        const sizeRoll = rand();
+        let r;
+        let opacity;
+        if (sizeRoll > 0.94) {
+          r = 1.45 + rand() * 0.55;
+          opacity = 0.64 + rand() * 0.28;
+        } else if (sizeRoll > 0.72) {
+          r = 0.9 + rand() * 0.5;
+          opacity = 0.36 + rand() * 0.32;
+        } else {
+          r = 0.45 + rand() * 0.45;
+          opacity = 0.16 + rand() * 0.28;
+        }
+
+        if (inTextZone) {
+          opacity *= 0.48;
+        }
+
+        const tintRoll = rand();
+        let fill = "#E6ECFF";
+        if (tintRoll > 0.76) {
+          fill = "#F5DFB3";
+        } else if (tintRoll > 0.42) {
+          fill = "#F8FAFF";
+        } else if (tintRoll < 0.16) {
+          fill = "#BCC9F5";
+        }
+
+        const c = document.createElementNS(ns, "circle");
+        c.setAttribute("cx", x.toFixed(1));
+        c.setAttribute("cy", y.toFixed(1));
+        c.setAttribute("r", r.toFixed(2));
+        c.setAttribute("fill", fill);
+        c.setAttribute("opacity", opacity.toFixed(2));
+        field.appendChild(c);
+
+        if (r > 1.65 && !inTextZone) {
+          const halo = document.createElementNS(ns, "circle");
+          halo.setAttribute("cx", x.toFixed(1));
+          halo.setAttribute("cy", y.toFixed(1));
+          halo.setAttribute("r", (r * 3.2).toFixed(1));
+          halo.setAttribute("fill", fill);
+          halo.setAttribute("opacity", (opacity * 0.15).toFixed(2));
+          field.appendChild(halo);
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

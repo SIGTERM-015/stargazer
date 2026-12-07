@@ -1,0 +1,4 @@
+ADMIN_PASSWORD=change-me
+# Optional: any setting from the README can also be set here, e.g.
+# SHOP_URL=https://shop.example/en/shop
+# PRODUCTS=blue-nebula-tea,comet-dust-candle

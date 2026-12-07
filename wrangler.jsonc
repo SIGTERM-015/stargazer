@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "stargazer",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  // The cron only makes sure the check loop is running; the loop itself is a Durable Object
+  // alarm, so it can run every 15 s (INTERVAL_SECONDS).
+  "triggers": { "crons": ["* * * * *"] },
+  "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": true }],
+  "durable_objects": { "bindings": [{ "name": "STARGAZER", "class_name": "Stargazer" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Stargazer"] }],
+  // Every setting below can also be set (and overridden) from the dashboard.
+  "vars": {
+    "INTERVAL_SECONDS": "60",
+    "QUANTITY": "1",
+    "LANGUAGE": "en"
+  }
+  // Email notifications: uncomment, onboard your sender domain to Cloudflare Email Service,
+  // then set EMAIL_FROM and EMAIL_TO in the dashboard.
+  // "send_email": [{ "name": "EMAIL" }]
+}

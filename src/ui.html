@@ -1,0 +1,1563 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>stargazer</title>
+  <script>
+    // Resolve the theme before first paint: stored choice (light | dark | system), else the OS.
+    (() => {
+      let pref = "system";
+      try { pref = localStorage.getItem("stargazer-theme") || "system"; } catch {}
+      const dark = pref === "dark" || (pref !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.dataset.theme = dark ? "dark" : "light";
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,400;1,500&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    /* ---------- Tokens: the notebook by day ---------- */
+    :root {
+      color-scheme: light;
+      --paper: #F4EEDF;
+      --ink: #1F2A4A;
+      --ink-2: #45507A;
+      --ink-3: #5A6280;
+      --rule: rgba(31, 42, 74, .13);
+      --rule-2: rgba(31, 42, 74, .30);
+      --margin: rgba(166, 61, 47, .30);
+      --red: #9E3426;
+      --gold: #7A5511;           /* gold text: 5.8:1 on paper */
+      --gold-mark: #B8862B;      /* gold strokes, star, track */
+      --gold-fill: #CFA04A;      /* gold button face, ink text 5.9:1 */
+      --gold-wash: rgba(214, 168, 79, .17);
+      --on-gold: #1F2A4A;
+      --sel: rgba(44, 62, 143, .18);
+      --pen: #1838C4;
+      --pen-a: .19;
+      --sans: "IBM Plex Sans", system-ui, sans-serif;
+      --serif: "Cormorant Garamond", Georgia, serif;
+      --mono: "IBM Plex Mono", ui-monospace, monospace;
+      --rule-x: 80px;            /* the red margin rule, from the sheet's left edge */
+      --text-x: 104px;           /* where writing starts */
+      --edge: 32px;
+      --gutter: max(0px, (100vw - 1100px) / 2); /* paper outside the centred sheet */
+    }
+    /* ---------- The same notebook at night ---------- */
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --paper: #131824;
+      --ink: #E9E2CF;
+      --ink-2: #BDC0CC;
+      --ink-3: #9AA1B6;
+      --rule: rgba(233, 226, 207, .11);
+      --rule-2: rgba(233, 226, 207, .26);
+      --margin: rgba(229, 143, 127, .30);
+      --red: #E58F7F;
+      --gold: #D9AE5C;
+      --gold-mark: #D9AE5C;
+      --gold-fill: #D9AE5C;
+      --gold-wash: rgba(217, 174, 92, .075);
+      --on-gold: #131824;
+      --sel: rgba(233, 226, 207, .20);
+      --pen: #B9C6F2;
+      --pen-a: .12;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { background: var(--paper); scrollbar-color: var(--rule-2) transparent; overflow-x: clip; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font: 400 14px/1.5 var(--sans);
+      color: var(--ink);
+      caret-color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+    ::selection { background: var(--sel); color: var(--ink); }
+    ::-webkit-scrollbar { width: 10px; height: 8px; }
+    ::-webkit-scrollbar-thumb { background: var(--rule-2); border-radius: 8px; border: 2px solid var(--paper); }
+    ::-webkit-scrollbar-track { background: transparent; }
+    :focus-visible { outline: 1.5px solid var(--ink); outline-offset: 3px; border-radius: 2px; }
+    [hidden] { display: none !important; }
+    a { color: inherit; text-underline-offset: 3px; text-decoration-thickness: 1px; text-decoration-color: var(--rule-2); }
+    a:hover { text-decoration-color: currentColor; }
+    h1, h2, h3, p { margin: 0; }
+    .mono, time, .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+    /* ---------- Ballpoint constellations behind every page ---------- */
+    .sky { position: fixed; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; color: var(--pen); opacity: var(--pen-a); }
+    .sky .cn { position: absolute; overflow: visible; filter: url(#ballpoint); }
+    .sky .ln { fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+    .sky .dt { fill: currentColor; stroke: currentColor; stroke-width: .9; stroke-linejoin: round; }
+    .sky text { font: italic 500 14px var(--serif); fill: currentColor; letter-spacing: .02em; }
+    .sky .cn-plough { top: 3%; right: -70px; transform: rotate(-8deg); }
+    .sky .cn-cassiopeia { top: 30%; left: -26px; transform: rotate(12deg); }
+    .sky .cn-orion { bottom: -70px; left: 9%; transform: rotate(-4deg); }
+    .sky .cn-cygnus { bottom: 5%; right: 4%; transform: rotate(6deg); }
+    .sky .cn-lyra { bottom: 40%; right: 1%; transform: rotate(4deg); }
+    .sky .cn-corona { top: 50%; left: 44%; transform: rotate(-6deg); }
+
+    /* ---------- The sheet: one page of the notebook ---------- */
+    .sheet {
+      position: relative;
+      max-width: 1100px;
+      margin: 0 auto;
+      min-height: 100vh;
+      padding-bottom: 72px;
+    }
+    .sheet::before { /* the red margin rule */
+      content: "";
+      position: absolute;
+      top: 0; bottom: 0;
+      left: var(--rule-x);
+      width: 1px;
+      background: var(--margin);
+    }
+    .pad { padding-left: var(--text-x); padding-right: var(--edge); }
+
+    /* ---------- Buttons and links ---------- */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      font: 500 13px/1 var(--sans);
+      padding: 9px 14px;
+      border-radius: 4px;
+      border: 1px solid var(--ink);
+      background: transparent;
+      color: var(--ink);
+      cursor: pointer;
+      text-decoration: none;
+      white-space: nowrap;
+      transition: background-color .15s ease-out, color .15s ease-out;
+    }
+    .btn:hover:not(:disabled) { background: var(--rule); }
+    .btn:disabled { cursor: default; background: transparent; border-color: var(--rule-2); color: var(--ink-3); }
+    .btn.solid { background: var(--ink); color: var(--paper); }
+    .btn.solid:disabled { background: transparent; color: var(--ink-3); }
+    .btn.solid:hover:not(:disabled) { background: var(--ink-2); }
+    .btn.gold { background: var(--gold-fill); border-color: var(--gold-fill); color: var(--on-gold); }
+    .btn.gold:hover:not(:disabled) { background: var(--gold-mark); border-color: var(--gold-mark); }
+    .btn svg { width: 13px; height: 13px; }
+    .link {
+      font: inherit; font-size: 13px; color: var(--ink);
+      background: none; border: 0; padding: 2px 0; cursor: pointer;
+      text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; text-decoration-color: var(--rule-2);
+      white-space: nowrap;
+    }
+    .link:hover:not(:disabled) { text-decoration-color: currentColor; }
+    .link:disabled { color: var(--ink-3); cursor: default; }
+    .ico { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+    .icon-btn {
+      display: inline-grid; place-items: center;
+      width: 34px; height: 34px; padding: 0;
+      background: none; border: 0; border-radius: 50%;
+      color: var(--ink-2); cursor: pointer;
+    }
+    .icon-btn:hover { color: var(--ink); background: var(--rule); }
+
+    /* ---------- Loading and login ---------- */
+    .loading { min-height: 100vh; display: grid; place-items: center; font: italic 500 19px var(--serif); color: var(--ink-2); }
+    .login { display: grid; place-items: center; padding: 0 var(--edge) 0 var(--text-x); }
+    .login form { width: min(340px, 100%); margin-top: -4vh; }
+    .wordmark { font: 600 30px/1 var(--serif); letter-spacing: .14em; color: var(--ink); }
+    .login .wordmark { font-size: 40px; display: block; }
+    .login .lede { margin: 10px 0 34px; font: italic 500 20px/1.3 var(--serif); color: var(--ink-2); }
+    .login label { display: block; font-size: 12.5px; color: var(--ink-2); margin-bottom: 4px; }
+    .underline {
+      width: 100%;
+      font: 400 15px/1.4 var(--mono);
+      padding: 8px 1px;
+      border: 0; border-bottom: 1.5px solid var(--ink);
+      border-radius: 0;
+      background: transparent; color: var(--ink);
+      outline: none;
+    }
+    .underline:focus-visible { outline: none; border-bottom-width: 2px; padding-bottom: 7.5px; }
+    .login .err { margin-top: 12px; font-size: 13.5px; color: var(--red); }
+    .login .go { display: flex; justify-content: flex-end; margin-top: 26px; }
+
+    /* ---------- Masthead ---------- */
+    .mast {
+      display: grid;
+      position: relative;
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      grid-template-areas: "word clock clock" "tabs look acts";
+      align-items: end;
+      gap: 6px 14px;
+      padding-top: 30px;
+    }
+    .mast::after { /* the ink rule runs across the whole page */
+      content: ""; position: absolute; bottom: -2px; height: 2px;
+      left: calc(0px - var(--gutter)); right: calc(0px - var(--gutter));
+      background: var(--ink);
+    }
+    .mast .wordmark { grid-area: word; display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 12px; }
+    .mast .wordmark span { font: italic 500 18px var(--serif); letter-spacing: .02em; color: var(--ink-2); }
+    .clock { grid-area: clock; font: 400 12.5px/1.4 var(--mono); color: var(--ink-2); text-align: right; font-variant-numeric: tabular-nums; }
+    .clock b { font-weight: 500; color: var(--ink); }
+    .clock .warn { color: var(--red); }
+    .tabs {
+      grid-area: tabs;
+      display: flex; gap: 26px;
+      margin-top: 14px;
+      overflow-x: auto; scrollbar-width: none;
+    }
+    .tabs::-webkit-scrollbar { display: none; }
+    .tab {
+      font: 400 14px/1 var(--sans);
+      color: var(--ink-2);
+      background: none; border: 0; cursor: pointer;
+      padding: 8px 0 12px;
+      border-bottom: 2px solid transparent;
+      margin-bottom: -2px;
+      white-space: nowrap;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .tab:hover { color: var(--ink); }
+    .tab[aria-selected="true"] { color: var(--ink); font-weight: 500; border-bottom-color: var(--ink); }
+    .tab:focus-visible { outline-offset: -2px; }
+    .tab .mark { width: 6px; height: 6px; border-radius: 50%; background: var(--red); }
+    .tab .mark.gold { background: var(--gold-mark); }
+    .look { grid-area: look; justify-self: end; margin-bottom: 9px; }
+    .acts { grid-area: acts; display: flex; align-items: center; gap: 2px; padding-bottom: 9px; }
+    .acts .lock { font-size: 13px; color: var(--ink-2); margin-left: 4px; }
+
+    /* ---------- Notes under the masthead (problems) ---------- */
+    .notes { padding: 16px 0 8px; display: grid; gap: 6px; }
+    .notes:empty { display: none; }
+    .notes p { position: relative; font-size: 14px; color: var(--red); max-width: 72ch; }
+    .notes p.soft { color: var(--ink-2); }
+    .notes p::before {
+      content: "";
+      position: absolute; left: calc(var(--rule-x) - var(--text-x) - 13px); top: .62em;
+      width: 6px; height: 6px; border-radius: 50%; background: currentColor;
+    }
+    .notes a { margin-left: 6px; color: inherit; text-decoration-color: currentColor; font-weight: 500; }
+
+    /* ---------- Panels ---------- */
+    .panel { padding-top: 6px; }
+    .panel:focus-visible { outline: none; }
+    .ph {
+      display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+      padding: 26px 0 10px;
+      border-bottom: 1.5px solid var(--ink);
+      font: 600 12px/1.2 var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--ink-2);
+    }
+    .ph span { font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--ink-3); font-size: 12.5px; }
+    .prose { padding: 14px 0 4px; max-width: 68ch; color: var(--ink-2); font-size: 13.5px; }
+    .prose p + p { margin-top: 8px; }
+    .empty { padding: 34px 0 10px; max-width: 60ch; }
+    .empty h2 { font: italic 500 22px/1.3 var(--serif); color: var(--ink); }
+    .empty p { margin-top: 8px; color: var(--ink-2); }
+    .empty .btn { margin-top: 16px; }
+
+    /* ---------- The log: one entry per product ---------- */
+    .entry {
+      position: relative;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 2px 20px;
+      padding: 20px 0 18px;
+      border-bottom: 1px solid var(--rule-2);
+    }
+    .entry:last-child { border-bottom: 0; }
+    .entry .no {
+      position: absolute; top: 25px;
+      left: calc(var(--rule-x) - var(--text-x) - 44px); width: 34px;
+      text-align: right; font: 500 11.5px var(--mono); color: var(--red);
+    }
+    .entry h3 { font: 600 23px/1.15 var(--serif); letter-spacing: .005em; overflow-wrap: anywhere; }
+    .entry .sub { margin-top: 3px; font: 400 12px var(--mono); color: var(--ink-3); overflow-wrap: anywhere; }
+    .entry .fig { text-align: right; font-variant-numeric: tabular-nums; }
+    .entry .fig .n { display: block; font: 500 28px/1 var(--mono); }
+    .entry .fig .u { display: block; margin-top: 4px; font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+    .entry.hit::before { /* the restock wash starts at the paper's edge and fades out across the entry */
+      content: ""; position: absolute; z-index: -1; top: 0; bottom: -1px;
+      left: calc(0px - var(--text-x) - var(--gutter)); right: calc(0px - var(--edge));
+      background: linear-gradient(to right, var(--gold-wash) calc(var(--gutter) + var(--text-x)), transparent 92%);
+    }
+    .entry.hit .no { color: var(--gold); }
+    .panel { position: relative; z-index: 0; }
+    .entry.hit .fig .n { color: var(--gold); }
+
+    .track { grid-column: 1 / -1; margin-top: 14px; }
+    .track svg { display: block; width: 100%; height: 28px; overflow: visible; }
+    .track .base { stroke: var(--ink); stroke-opacity: .2; stroke-width: 1; }
+    .track .tk { stroke: var(--ink); stroke-opacity: .42; stroke-width: 1; }
+    .track .now { stroke: var(--ink); stroke-width: 1.8; }
+    .track .hold { stroke: var(--gold-mark); stroke-width: 1.7; }
+    .track .wash { fill: var(--gold-mark); fill-opacity: .22; }
+    .track .end { stroke: var(--gold-mark); stroke-width: 1.3; stroke-dasharray: 2 2; }
+    .track .star { fill: var(--gold-mark); }
+    .track .lbl {
+      display: flex; justify-content: space-between; gap: 12px;
+      margin-top: 3px;
+      font: 400 11px var(--mono); color: var(--ink-3); font-variant-numeric: tabular-nums;
+    }
+    .track .lbl .g { color: var(--gold); }
+
+    .note { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin-top: 12px; font-size: 13.5px; color: var(--ink-2); }
+    .note .held { font: italic 500 19px/1.2 var(--serif); color: var(--ink); }
+    .note .t { font: 500 14px var(--mono); color: var(--gold); font-variant-numeric: tabular-nums; }
+    .note .t.over { color: var(--red); }
+    .note .why { flex-basis: 100%; order: 3; font-size: 13px; color: var(--ink-2); max-width: 70ch; }
+    .note .acts2 { margin-left: auto; display: flex; gap: 8px; }
+
+    /* ---------- Ledgers (Channels, Shop) ---------- */
+    .row {
+      display: grid;
+      grid-template-columns: 190px minmax(0, 1fr) auto;
+      gap: 4px 16px;
+      align-items: baseline;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--rule);
+    }
+    .chan { border-bottom: 1px solid var(--rule); }
+    .chan > .row { border-bottom: 0; align-items: center; }
+    .chan-toggle {
+      display: contents;
+    }
+    .chan .name {
+      display: flex; align-items: center; gap: 10px;
+      font: 500 14.5px var(--sans); color: var(--ink);
+      background: none; border: 0; padding: 0; cursor: pointer; text-align: left;
+    }
+    .chan .name .chev { width: 12px; height: 12px; color: var(--ink-3); transition: transform .2s ease-out; }
+    .chan .name[aria-expanded="true"] .chev { transform: rotate(90deg); }
+    .chan .state { font-size: 13.5px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chan .state.ok { color: var(--ink); }
+    .chan .state .mono { font-size: 12.5px; }
+    .chan .side { display: flex; gap: 18px; align-items: baseline; }
+    .tick { width: 16px; height: 16px; flex: none; color: var(--ink); }
+    .tick .box { fill: none; stroke: currentColor; stroke-width: 1.3; }
+    .tick .chk { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+    .chan .fb { padding: 0 0 10px 216px; font-size: 13px; }
+    .fb.ok, .fbx.ok { color: var(--ink-2); }
+    .fb.err, .fbx.err { color: var(--red); }
+    .fbx { font-size: 13px; }
+
+    .fields { padding: 2px 0 16px 26px; }
+    .field {
+      display: grid;
+      grid-template-columns: 164px minmax(0, 1fr) 132px;
+      grid-template-areas: "label input src" ". help reset";
+      gap: 2px 16px;
+      align-items: baseline;
+      padding: 8px 0;
+    }
+    .field > label { grid-area: label; font-size: 13.5px; color: var(--ink-2); padding-top: 9px; align-self: start; }
+    .field .ctl { grid-area: input; min-width: 0; }
+    .field .help { grid-area: help; font-size: 12.5px; color: var(--ink-3); max-width: 68ch; }
+    .field .state { grid-area: help; font-size: 13px; color: var(--ink); max-width: 68ch; margin-bottom: 2px; }
+    .field .state + .help { grid-area: auto; grid-column: 2; }
+    .field .src { grid-area: src; font: 400 11.5px var(--mono); color: var(--ink-3); text-align: right; padding-top: 10px; align-self: start; }
+    .field .src.ui { color: var(--ink); }
+    .field .reset { grid-area: reset; justify-self: end; font-size: 12.5px; }
+    .field .ctl .underline { font-size: 13.5px; border-bottom: 1px solid var(--rule-2); padding: 8px 1px; }
+    .field .ctl .underline:hover { border-bottom-color: var(--ink-3); }
+    .field .ctl .underline:focus-visible { border-bottom: 1.5px solid var(--ink); padding-bottom: 7.5px; }
+    .underline::placeholder { color: var(--ink-3); opacity: 1; }
+    .inline { display: flex; gap: 14px; align-items: baseline; }
+    .inline .underline { flex: 1; min-width: 0; }
+    .sel { position: relative; display: block; }
+    .sel select {
+      appearance: none; -webkit-appearance: none;
+      width: 100%; cursor: pointer;
+      font: 400 13.5px/1.4 var(--mono); color: var(--ink);
+      background: transparent;
+      border: 0; border-bottom: 1px solid var(--rule-2); border-radius: 0;
+      padding: 8px 24px 8px 1px;
+    }
+    .sel select:focus-visible { outline: none; border-bottom: 1.5px solid var(--ink); padding-bottom: 7.5px; }
+    .sel select option { background: var(--paper); color: var(--ink); }
+    .sel::after {
+      content: ""; position: absolute; right: 6px; top: 50%;
+      width: 6px; height: 6px; margin-top: -5px;
+      border-right: 1.4px solid var(--ink-2); border-bottom: 1.4px solid var(--ink-2);
+      transform: rotate(45deg); pointer-events: none;
+    }
+    .save { display: flex; align-items: baseline; justify-content: flex-end; gap: 14px; padding-top: 10px; }
+    .save .dirty { font: italic 500 16px var(--serif); color: var(--ink-2); }
+    .shop .fields { padding-left: 0; }
+    .shop .field { grid-template-columns: 190px minmax(0, 1fr) 132px; border-bottom: 1px solid var(--rule); padding: 10px 0; }
+
+    /* catalog picker, opened inline under Products */
+    .picker { grid-column: 1 / -1; margin: 12px 0 4px; padding: 16px 0 6px; border-top: 1.5px solid var(--ink); border-bottom: 1.5px solid var(--ink); }
+    .picker-head { display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap; }
+    .picker-head h3 { font: italic 500 20px var(--serif); }
+    .picker-head .underline { flex: 1; min-width: 180px; font-size: 13.5px; border-bottom: 1px solid var(--rule-2); }
+    .picker-list { list-style: none; margin: 10px 0 0; padding: 0; max-height: 420px; overflow-y: auto; }
+    .pick {
+      display: grid; grid-template-columns: 20px 44px minmax(0, 1fr) auto; gap: 14px; align-items: center;
+      padding: 10px 4px; border-bottom: 1px solid var(--rule); cursor: pointer;
+    }
+    .pick:hover { background: var(--rule); }
+    .pick input {
+      appearance: none; -webkit-appearance: none; margin: 0;
+      width: 16px; height: 16px; border: 1.3px solid var(--ink); border-radius: 2px; display: grid; place-items: center; cursor: pointer;
+    }
+    .pick input::after {
+      content: ""; width: 8px; height: 4px; border-left: 1.6px solid var(--ink); border-bottom: 1.6px solid var(--ink);
+      transform: translateY(-1px) rotate(-45deg); opacity: 0;
+    }
+    .pick input:checked::after { opacity: 1; }
+    .pick img, .pick .ph-img { width: 44px; height: 44px; border-radius: 3px; object-fit: cover; display: grid; place-items: center; color: var(--ink-3); border: 1px solid var(--rule); }
+    .pick .nm { font: 600 17px/1.2 var(--serif); color: var(--ink); overflow-wrap: anywhere; }
+    .pick .meta { display: block; font: 400 12px var(--mono); color: var(--ink-3); overflow-wrap: anywhere; }
+    .pick .stk { font: 400 12.5px var(--mono); color: var(--ink-3); text-align: right; white-space: nowrap; }
+    .pick .stk.in { color: var(--ink); }
+    .picker-foot { display: flex; gap: 14px; align-items: baseline; justify-content: flex-end; padding-top: 12px; flex-wrap: wrap; }
+    .picker-foot .count { margin-right: auto; font: 400 12.5px var(--mono); color: var(--ink-2); }
+    .picker .msg { padding: 18px 0; color: var(--ink-2); }
+    .picker .msg.err { color: var(--red); }
+
+    /* ---------- Activity ---------- */
+    .events { list-style: none; margin: 0; padding: 6px 0 0; }
+    .day { position: relative; padding: 22px 0 6px; font: italic 500 18px var(--serif); color: var(--ink-2); }
+    .ev { position: relative; padding: 7px 0; max-width: 78ch; font-size: 14px; color: var(--ink-2); }
+    .ev time {
+      position: absolute; top: 9px;
+      left: calc(var(--rule-x) - var(--text-x) - 86px); width: 74px;
+      text-align: right; font-size: 11.5px; color: var(--ink-3);
+    }
+    .ev .slug { font: 400 12px var(--mono); color: var(--ink-3); margin-right: 8px; }
+    .ev.alert { color: var(--gold); font-weight: 500; }
+    .ev.alert time { color: var(--gold); }
+    .ev.error { color: var(--red); }
+    .ev.error time { color: var(--red); }
+
+    /* ---------- Phones ---------- */
+    @media (max-width: 720px) {
+      :root { --rule-x: 30px; --text-x: 44px; --edge: 18px; }
+      .sky .cn { scale: .7; transform-origin: center; }
+      .sky .cn-corona, .sky .cn-lyra { display: none; }
+      .sky .cn-plough { right: -120px; top: 1%; }
+      .sky .cn-cassiopeia { top: 44%; left: -60px; }
+      .sky .cn-orion { left: -10px; bottom: -100px; }
+      .sky .cn-cygnus { right: -70px; bottom: 22%; }
+      .mast {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas: "word acts" "clock look" "tabs tabs";
+        padding-top: 16px; gap: 2px 8px;
+      }
+      .look { margin: 0; padding: 7px 11px; font-size: 12.5px; align-self: center; }
+      .mast .wordmark { font-size: 26px; }
+      .mast .wordmark span { display: none; }
+      .clock { text-align: left; font-size: 12px; }
+      .clock .last { display: none; }
+      .acts { padding-bottom: 0; align-self: center; margin-right: -8px; }
+      .acts .lock { margin-left: 2px; }
+      .tabs { gap: 20px; margin-top: 8px; margin-right: calc(0px - var(--edge)); padding-right: var(--edge); }
+      .login .wordmark { font-size: 34px; }
+      .entry h3 { font-size: 21px; }
+      .entry .no { left: calc(var(--rule-x) - var(--text-x) - 32px); width: 26px; top: 24px; }
+      .entry .fig .n { font-size: 26px; }
+      .note .acts2 { margin-left: 0; width: 100%; order: 4; }
+      .note .acts2 .btn { flex: 1; padding: 12px; }
+      .row { grid-template-columns: minmax(0, 1fr) auto; }
+      .chan .state { grid-column: 1 / -1; grid-row: 2; padding-left: 26px; white-space: normal; }
+      .chan .fb { padding-left: 26px; }
+      .fields { padding-left: 0; }
+      .field, .shop .field {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas: "label src" "input input" "help help" "reset reset";
+      }
+      .field > label { padding-top: 0; }
+      .field .src { padding-top: 0; }
+      .field .state + .help { grid-column: 1 / -1; }
+      .field .reset { justify-self: start; }
+      .inline { flex-wrap: wrap; row-gap: 6px; }
+      .inline .underline { flex-basis: 100%; }
+      .pick { grid-template-columns: 18px 40px minmax(0, 1fr); }
+      .pick .stk { grid-column: 3; text-align: left; }
+      .ev time { position: static; display: block; width: auto; text-align: left; }
+      .ev { padding: 8px 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Ballpoint constellations: real star positions, drawn by hand. Decorative only. -->
+  <div class="sky" aria-hidden="true">
+    <svg width="0" height="0" style="position:absolute">
+      <filter id="ballpoint" x="-5%" y="-5%" width="110%" height="110%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="4" result="wob" />
+        <feDisplacementMap in="SourceGraphic" in2="wob" scale="3.2" xChannelSelector="R" yChannelSelector="G" result="d" />
+        <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="1" seed="9" result="grain" />
+        <feColorMatrix in="grain" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -1.6 1.75" result="skip" />
+        <feComposite in="d" in2="skip" operator="in" />
+      </filter>
+    </svg>
+    <svg class="cn cn-plough" viewBox="-158.2 -84.7 305.7 209" width="306" height="209"><path class="ln" d="M110.9 -63.3C116.3 -48.7 125 -29.4 129.9 -13.5M127.1 -7.6C105.2 1.3 78 11 59.8 18.2M53.1 16.9C44 6.2 29.9 -4.5 20.8 -14.3M23.2 -19.5C46.2 -34.8 80.6 -50 107.6 -67.3M14.6 -15.2C-0.4 -13.1 -20.8 -8.2 -37.2 -6.1M13.9 -16.3C-0.6 -14.2 -21 -9.3 -36.7 -6.6M-44 -3.8C-54.9 -0.8 -72.5 2.3 -85.3 5.3M-91.8 10.7C-107.2 27.1 -124.7 49 -140 66.2M110.7 -60.4L106.9 -61.3L103.9 -63.7L102 -67L101.9 -70.9L104.1 -74.2L107.2 -76.7L111.2 -76.8L114.7 -75.1L117.3 -72.2L118.8 -68.3L117.7 -64.2L114.5 -61.4L110.6 -59.8L106.3 -60.4M-146.8 62.3L-143.6 60.8L-140 60.7L-136.7 62.4L-135.1 65.6L-135 69.1L-136 72.5L-138.8 74.7L-142.1 76.1L-145.7 75.2L-148.6 72.9L-150.1 69.5L-150.1 65.7L-147.9 62.6L-144.9 60.2"/><path class="dt" d="M111.5 -68.7L111.1 -67.2L109.5 -66.9L108 -67.8L108 -69.6L109.4 -71L111.5 -70.6L112.8 -68.7L111.8 -66.3L109.3 -66M133.1 -9.6L132.3 -8.6L131.1 -8L130 -8.9L129.9 -10.4L131 -11.9L132.8 -11.2L133.9 -9.6L132.9 -7.8L130.9 -7.1M57.3 20L56.7 20.9L55.6 21.6L54.3 20.7L54.2 19.1L55.5 18L57.3 18.3L58.2 20L57.2 21.6L55.5 22M19.9 -16.8L19.6 -16.1L18.9 -15.9L18 -16.2L18.1 -17.3L18.8 -18.2L20 -17.9L20.7 -16.8L20 -15.6L18.7 -14.9M-38.4 -5L-38.8 -3.7L-40.2 -3L-41.4 -4.2L-41.7 -5.9L-40.2 -6.9L-38.2 -7L-37.2 -5L-38 -2.8L-40.3 -2.5M-86.4 6.3L-87.2 7.4L-88.5 8.2L-89.7 7.1L-89.9 5.4L-88.5 4.4L-86.8 4.7L-85.9 6.3L-86.5 8.3L-88.6 8.6M-89.2 5.7L-89.5 6.3L-90.2 6.5L-90.7 6L-90.5 5.4L-90.1 5L-89.3 4.8L-89.2 5.7L-89.3 6.6L-90.3 6.9M-141 68.1L-141.1 69.6L-142.7 70L-144.2 69.1L-144.3 67.2L-142.8 65.9L-140.8 66.4L-139.9 68.1L-140.6 70.2L-142.9 71"/><text x="-19.1" y="102.4" transform="rotate(-3.8 -19.1 102.4)">Ursa Major</text></svg>
+    <svg class="cn cn-cassiopeia" viewBox="-80.7 -55.7 170.2 147.8" width="170" height="148"><path class="ln" d="M69.1 12.9C61.1 19.3 44 29.2 33.9 37.2M29.7 35.1C25.7 25.1 13 7 8.7 -3.8M0.5 -7.1C-4.8 -4.7 -20.7 -4.5 -30.8 -3.2M0.9 -8.2C-4.9 -5.8 -20.8 -5.5 -31.9 -3.6M-36.7 -5C-42.8 -14.5 -55.4 -27.3 -62.7 -36.6M29.3 30.4L33.6 30.5L36.9 32.9L39.2 36.1L40.1 40.2L37.9 43.7L35.1 46.9L30.7 47.6L26.7 46L23.7 42.8L22.9 38.5L24.1 34.4L26.8 30.9L31.2 29.9L35.6 30.4"/><path class="dt" d="M75.1 10.1L74.3 11L73.1 11.8L72 10.8L72 9.4L73.1 8.3L74.8 8.4L75.5 10.1L74.8 11.7L73 12.3M33.2 38.8L32.6 40.1L31.2 40.5L29.6 39.7L29.9 37.9L31.1 36.6L33 37L33.8 38.8L33.1 40.7L31 41.5M7.5 -7.2L7.1 -6.1L5.8 -5.3L4.4 -6.3L4.3 -8.2L5.7 -9.3L7.8 -9.1L8.9 -7.2L7.9 -5.1L5.6 -4.5M-32.1 -1.9L-32.6 -0.9L-33.7 -0.5L-34.9 -1.2L-35 -2.7L-33.8 -3.8L-32.1 -3.6L-31.3 -1.9L-32 -0.2L-34 0.4M-63.4 -39.7L-63.9 -38.5L-65.1 -38.1L-66 -39L-66.2 -40.3L-65.2 -41.5L-63.5 -41.2L-62.9 -39.7L-63.6 -38.3L-65.2 -37.7"/><text x="4.4" y="70.1" transform="rotate(-1.8 4.4 70.1)">Cassiopeia</text></svg>
+    <svg class="cn cn-orion" viewBox="-68.8 -122 142.9 247.6" width="143" height="248"><path class="ln" d="M-2.2 -103.8C-14.8 -97.8 -37 -86 -49.9 -80.4M5.5 -102.5C11.2 -95.2 19 -78.9 27 -68.6M-51.5 -74C-39.4 -49 -27.4 -6.2 -14 21.7M28.5 -62.3C21.1 -42.6 17.9 -15.6 11.1 3.6M-9.3 21.3C-9.5 21.7 -5.6 19.5 -4.8 18.6M3.3 12.8C2.8 13.4 7.3 9.7 8.7 8M4.2 13.9C3.8 14.5 8.3 10.8 10.4 8.4M-14.8 30.1C-22.6 55.3 -24.3 79.7 -31.1 106.7M-14.9 29.8C-24 54.9 -25.8 79.3 -33.4 106.6M12.3 10.6C22.8 34.6 42.3 62.2 57.3 91.1M-61.4 -76.4L-60.5 -80.6L-58.6 -84.1L-55 -86.2L-50.9 -86.2L-46.9 -84.7L-44.3 -81.2L-44 -76.8L-45.6 -72.5L-49.2 -69.7L-53.8 -69.1L-57.7 -71.1L-60.9 -74.2L-61.8 -78.6L-60.5 -82.9M58.1 85.5L62 86.3L64.7 89.1L66.5 92.7L66 96.8L63.3 99.8L59.7 101.5L55.6 101.7L52 99.5L49.4 96.1L49.5 91.8L51.5 88.1L54.7 85.3L58.9 84.6L63 86"/><path class="dt" d="M-51.3 -78.2L-51.7 -76.9L-53.2 -76.3L-54.6 -77.4L-54.7 -79.1L-53.3 -80.4L-51.3 -80.1L-49.9 -78.2L-51 -75.9L-53.5 -75.1M30.8 -66.6L30.2 -65.4L29 -65L27.9 -65.9L27.7 -67.4L28.9 -68.7L30.7 -68.3L31.7 -66.6L30.8 -64.7L28.8 -64.2M3 -106L2.5 -105.4L1.8 -105.2L0.9 -105.5L0.9 -106.5L1.7 -107.1L2.8 -107L3.3 -106L2.9 -104.8L1.7 -104.7M-12.6 24.6L-12.9 25.5L-13.9 25.9L-15 25.2L-15 24L-14 22.8L-12.6 23.3L-11.9 24.6L-12.5 26.1L-14.2 26.9M0.5 16.5L-0.2 17.4L-1.4 18.1L-2.4 17.2L-2.6 15.7L-1.5 14.4L0.4 14.8L0.9 16.5L0.6 18.4L-1.5 18.7M11.8 6.6L11.3 7.5L10.3 7.7L9.4 7.1L9 5.8L10.2 4.8L11.6 5.3L12.6 6.6L11.9 8.3L10.1 8.5M-31.2 109.6L-31.7 110.6L-32.7 110.9L-34 110.4L-34.1 108.8L-32.8 107.8L-31.3 108.2L-30.3 109.6L-31 111.4L-33 111.9M59.9 93.5L59.4 95.1L57.6 95.5L56.2 94.4L55.9 92.4L57.5 91.1L59.8 91.3L60.7 93.5L60 95.9L57.4 96.6"/><text x="15.9" y="27.7" transform="rotate(0.6 15.9 27.7)">Orion</text></svg>
+    <svg class="cn cn-lyra" viewBox="-48.4 -74.1 88.8 132" width="89" height="132"><path class="ln" d="M19.5 -28.2C18.5 -28.8 13.1 -32 10.6 -33.4M7.6 -30.4C8.3 -28.3 7.6 -19.1 6.8 -15.6M5.5 -30.5C6.9 -28.3 6.2 -19.2 5.4 -15.7M19.8 -22.5C18.6 -20.8 12.9 -15.9 10.2 -14.8M6.6 -7.9C2.5 3.4 -0.5 22.6 -2.9 31.6M5.1 -8.1C1.6 3.2 -1.4 22.3 -1.9 31.5M-8.1 36.6C-11.5 37.1 -17.2 39.6 -21.5 40.2M-23 36.7C-21 26.1 -16.9 9 -15.5 -0.5M-8.3 -5.5C-6.6 -7.4 0.9 -10 4.6 -10.8M22.9 -16.7L19.2 -18.4L16.5 -21.6L16.5 -25.6L17.5 -29.3L20.1 -32.5L24 -33.8L27.9 -32.4L31.1 -30L32.8 -26.2L32.7 -22L30.2 -18.4L26.4 -16.4L22.2 -16.9L18 -18.3"/><path class="dt" d="M26.2 -25.1L25.7 -23.4L23.9 -23.1L22.2 -24.1L22 -26.2L23.8 -27.6L26.1 -27.3L27.1 -25.1L26.1 -22.8L23.6 -22M9 -34.9L8.7 -34.4L8.2 -34L7.4 -34.4L7.3 -35.4L8.2 -35.7L9 -35.7L9.6 -34.9L9.1 -33.9L8.1 -33.7M8.2 -12.1L7.9 -11.6L7.3 -11.2L6.6 -11.7L6.4 -12.6L7.2 -13.3L8.3 -13.1L8.8 -12.1L8.4 -10.9L7.1 -10.4M-12.8 -4.4L-13.2 -3.8L-14 -3.4L-14.8 -3.9L-14.8 -4.9L-14 -5.4L-13 -5.4L-12.7 -4.4L-13 -3.4L-14 -3.3M-23.6 41.9L-24.2 42.7L-25.2 43.1L-26.3 42.6L-26.2 41.3L-25.2 40.4L-23.9 40.7L-22.9 41.9L-23.7 43.4L-25.4 44M-2.8 34.5L-3.5 35.2L-4.3 35.9L-5.4 35.2L-5.4 33.9L-4.4 32.8L-3.1 33.4L-2.5 34.5L-3 35.8L-4.5 36.6"/><text x="-22.4" y="-44.1" transform="rotate(4 -22.4 -44.1)">Lyra</text></svg>
+    <svg class="cn cn-cygnus" viewBox="-143.5 -134.2 277.4 248" width="277" height="248"><path class="ln" d="M-39.9 -88.3C-30.2 -76.2 -18 -53.7 -8.8 -39.7M-2.7 -34C12.2 -21.7 34.2 4.4 49.5 16.2M54.3 23.2C75.4 47.9 96 71.5 115.7 94.1M62.3 -88.8C39.5 -74.1 15.2 -51.3 -2.7 -40.6M-9.7 -33.4C-20.6 -16.3 -42.3 5.2 -59.4 27.9M-10.1 -34.1C-21.5 -17 -43.1 4.5 -60.7 27.6M-66.1 34.6C-82 42.4 -104.3 59.4 -124 71.3M-49.9 -89.8L-50.4 -93.4L-49.1 -96.7L-46.7 -99.4L-43.3 -100.9L-39.4 -100.2L-36.8 -97.4L-34.4 -94.3L-35.5 -90.5L-37.3 -87.3L-40.3 -84.7L-44.4 -84.4L-48.1 -86L-50.6 -89.2L-51.8 -93.2"/><path class="dt" d="M-41.3 -92.8L-41.7 -91.4L-43.4 -90.7L-44.9 -91.8L-44.9 -93.7L-43.4 -95.1L-41.1 -95L-40.1 -92.8L-41 -90.4L-43.5 -90M-4.6 -37.6L-5.1 -36.2L-6.6 -35.9L-7.8 -36.8L-8 -38.4L-6.7 -39.7L-5 -39.1L-4 -37.6L-4.7 -35.7L-6.8 -35M52.6 19.4L52.3 20.2L51.4 20.5L50.8 19.8L50.6 18.9L51.3 18L52.5 18.3L52.8 19.4L52.6 20.6L51.2 21.2M118.9 97.7L118.9 98.9L117.6 99.2L116.5 98.4L116.3 96.9L117.5 95.8L119.2 96.1L119.7 97.7L119.3 99.5L117.4 99.8M67.6 -91.1L67.1 -90.4L66.2 -89.9L65.4 -90.6L65.2 -91.8L66.1 -92.6L67.4 -92.4L68.2 -91.1L67.5 -89.8L66 -89.2M-60.3 31.6L-60.6 32.8L-61.8 33.2L-62.7 32.2L-62.9 30.9L-61.9 29.9L-60.3 30.1L-59.7 31.6L-60.3 33.1L-62 33.7M-126.7 72.8L-126.8 73.6L-127.8 74L-128.5 73.3L-129 72L-127.9 71.1L-126.5 71.5L-126 72.8L-126.4 74.1L-127.9 74.7"/><text x="24.7" y="-104.2" transform="rotate(-3.5 24.7 -104.2)">Cygnus</text></svg>
+    <svg class="cn cn-corona" viewBox="-61.5 -52.5 139.5 122.4" width="140" height="122"><path class="ln" d="M27.5 -32.6C29.7 -29.7 33.7 -19.8 36.6 -15.2M26.8 -32.1C28.6 -29.2 32.6 -19.3 34.7 -15M36.5 -7.2C33.4 -4.2 27.8 5.7 24.7 12.5M36.4 -7.8C32.5 -4.8 26.9 5.1 24.8 12.3M17.8 16.2C16.3 16.6 8.2 17.8 6.9 18.4M-2.4 20.3C-2.9 20.5 -8 20.4 -11.1 21.2M-19.4 19.6C-20 19.6 -27.9 15.5 -31.3 14.3M-34.8 8.3C-35.6 2.2 -40.3 -9.4 -40.4 -16.7M-33.6 8.1C-34.7 2 -39.4 -9.6 -39.4 -16.8"/><path class="dt" d="M26.3 -36.5L26 -36.1L25.5 -35.9L24.7 -36.1L24.5 -37.1L25.3 -37.8L26.5 -37.6L27.1 -36.5L26.5 -35.4L25.3 -35.1M39.5 -11.8L39 -11.1L38.2 -10.7L37.4 -11.2L37.2 -12.4L38.2 -13.2L39.5 -13L40.2 -11.8L39.5 -10.4L38.1 -9.9M23.7 14.6L23.4 15.9L22.1 16L21 15.3L20.6 13.8L21.9 12.4L23.6 13.1L24.4 14.6L23.8 16.4L21.9 16.8M3.6 19.1L3.4 20L2.5 20.2L1.8 19.6L1.5 18.5L2.5 18.1L3.7 17.9L4.4 19.1L3.7 20.3L2.4 20.6M-13.7 21.7L-13.7 22.4L-14.4 22.4L-15.1 22L-15.3 21.2L-14.5 20.8L-13.5 20.7L-12.8 21.7L-13.6 22.5L-14.6 23.2M-33.1 12.8L-33.2 13.6L-34 13.5L-35 13.3L-35 12.2L-34.1 11.6L-32.9 11.7L-32.4 12.8L-32.9 14L-34.2 14.3M-41 -19.9L-41.4 -19.2L-42.2 -18.9L-42.9 -19.4L-42.6 -20.2L-42.2 -20.8L-41.3 -20.8L-40.8 -19.9L-41.3 -19.1L-42.2 -18.6"/><text x="-35.5" y="47.9" transform="rotate(-2.1 -35.5 47.9)">Corona Borealis</text></svg>
+  </div>
+
+  <div id="loading-view" class="loading" aria-live="polite">Opening the log…</div>
+
+  <!-- Login -->
+  <main id="login-view" class="sheet login" hidden>
+    <form id="login-form" novalidate>
+      <h1 class="wordmark">stargazer</h1>
+      <p class="lede">Your observing log is locked.</p>
+      <label for="login-password">Password</label>
+      <input id="login-password" name="password" type="password" class="underline" autocomplete="current-password" required />
+      <p id="login-error" class="err" role="alert" hidden></p>
+      <div class="go"><button id="login-submit" type="submit" class="btn solid">Open the log</button></div>
+    </form>
+  </main>
+
+  <!-- Dashboard -->
+  <div id="app-view" class="sheet" hidden>
+    <header class="mast pad">
+      <h1 class="wordmark">stargazer<span>observing log</span></h1>
+      <p id="clock" class="clock" aria-live="off"></p>
+      <div class="tabs" role="tablist" aria-label="Sections">
+        <button class="tab" role="tab" id="tab-log" aria-controls="panel-log" data-tab="log">Log<span class="mark gold" id="mark-log" hidden></span></button>
+        <button class="tab" role="tab" id="tab-channels" aria-controls="panel-channels" data-tab="channels">Channels<span class="mark" id="mark-channels" hidden></span></button>
+        <button class="tab" role="tab" id="tab-shop" aria-controls="panel-shop" data-tab="shop">Shop<span class="mark" id="mark-shop" hidden></span></button>
+        <button class="tab" role="tab" id="tab-activity" aria-controls="panel-activity" data-tab="activity">Activity</button>
+      </div>
+      <button id="check-now-btn" type="button" class="btn look">Look now</button>
+      <div class="acts">
+        <button id="theme-btn" type="button" class="icon-btn"></button>
+        <button id="logout-btn" type="button" class="link lock">Lock</button>
+      </div>
+    </header>
+
+    <div class="pad">
+      <div id="notes" class="notes"></div>
+      <section id="panel-log" class="panel" role="tabpanel" aria-labelledby="tab-log" tabindex="0"></section>
+      <section id="panel-channels" class="panel" role="tabpanel" aria-labelledby="tab-channels" tabindex="0" hidden></section>
+      <section id="panel-shop" class="panel shop" role="tabpanel" aria-labelledby="tab-shop" tabindex="0" hidden></section>
+      <section id="panel-activity" class="panel" role="tabpanel" aria-labelledby="tab-activity" tabindex="0" hidden></section>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const INTERVALS = [15, 30, 60, 120, 300];
+      const POLL_MS = 10_000;
+      const TABS = ["log", "channels", "shop", "activity"];
+      // Settings each channel needs before it can send (mirrors CHANNELS in src/config.ts).
+      const REQUIRED = {
+        pushover: ["PUSHOVER_TOKEN", "PUSHOVER_USER"],
+        ntfy: ["NTFY_URL"],
+        telegram: ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"],
+        discord: ["DISCORD_WEBHOOK_URL"],
+        gotify: ["GOTIFY_URL", "GOTIFY_TOKEN"],
+        webhook: ["WEBHOOK_URL"],
+        email: ["EMAIL_TO", "EMAIL_FROM"],
+      };
+
+      const state = {
+        status: null,
+        serverOffsetMs: 0, // status.now - Date.now()
+        tab: "log",
+        drafts: new Map(), // fieldKey -> edited string
+        expanded: new Set(), // open channel ids
+        groupFeedback: new Map(), // groupId -> { kind: "ok" | "err", text }
+        testFeedback: new Map(), // channelId -> { kind, text }
+        busyGroups: new Set(),
+        busyTests: new Set(),
+        busyResetSlugs: new Set(),
+        checkingNow: false,
+        pollTimer: null,
+        tickTimer: null,
+        painted: new Map(), // container id -> last html, to skip no-op re-renders
+        catalog: { open: false, loading: false, error: null, items: [], selected: new Set(), filter: "" },
+      };
+
+      const $ = (id) => document.getElementById(id);
+      const el = {
+        loadingView: $("loading-view"),
+        loginView: $("login-view"),
+        loginForm: $("login-form"),
+        loginPassword: $("login-password"),
+        loginError: $("login-error"),
+        loginSubmit: $("login-submit"),
+        appView: $("app-view"),
+        clock: $("clock"),
+        notes: $("notes"),
+        checkNow: [$("check-now-btn")],
+        themeBtn: $("theme-btn"),
+        logoutBtn: $("logout-btn"),
+        tabs: Array.from(document.querySelectorAll("[role=tab]")),
+        panels: { log: $("panel-log"), channels: $("panel-channels"), shop: $("panel-shop"), activity: $("panel-activity") },
+        marks: { log: $("mark-log"), channels: $("mark-channels"), shop: $("mark-shop") },
+      };
+
+      // ---------- Icons (one stroke, drawn) ----------
+
+      const ICON = {
+        sun: `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/></svg>`,
+        moon: `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 14.6A8 8 0 0 1 9.4 4.5a8 8 0 1 0 10.1 10.1Z"/></svg>`,
+        system: `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16Z" fill="currentColor" stroke="none"/></svg>`,
+        chev: `<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+        out: `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>`,
+        img: `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="9" cy="9" r="1.6"/><path d="m20 15-4.5-4.5L6 20"/></svg>`,
+        star: `<path class="star" d="M0-9 1.8-1.8 9 0 1.8 1.8 0 9-1.8 1.8-9 0-1.8-1.8Z"/>`,
+      };
+      const tickSvg = (on) => `<svg class="tick" viewBox="0 0 16 16" aria-hidden="true"><rect class="box" x="1.5" y="1.5" width="13" height="13" rx="1.5"/>${on ? `<path class="chk" d="M4.3 8.4 7 11l4.8-6"/>` : ""}</svg>`;
+
+      // ---------- Theme ----------
+
+      const media = matchMedia("(prefers-color-scheme: dark)");
+      function themePref() {
+        try { return localStorage.getItem("stargazer-theme") || "system"; } catch { return "system"; }
+      }
+      function applyTheme() {
+        const pref = themePref();
+        const dark = pref === "dark" || (pref === "system" && media.matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        const next = { system: "light", light: "dark", dark: "system" }[pref] || "light";
+        const now = pref === "system" ? `follows the device (${dark ? "dark" : "light"})` : pref;
+        el.themeBtn.innerHTML = ICON[pref] || ICON.system;
+        el.themeBtn.setAttribute("aria-label", `Theme: ${now}. Switch to ${next === "system" ? "the device setting" : next}.`);
+        el.themeBtn.title = `Theme: ${now}`;
+      }
+      el.themeBtn.addEventListener("click", () => {
+        const next = { system: "light", light: "dark", dark: "system" }[themePref()] || "light";
+        try { localStorage.setItem("stargazer-theme", next); } catch {}
+        applyTheme();
+      });
+      media.addEventListener("change", applyTheme);
+      applyTheme();
+
+      // ---------- Helpers ----------
+
+      function esc(value) {
+        return String(value ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function safeUrl(raw) {
+        if (!raw || typeof raw !== "string") return null;
+        try {
+          const parsed = new URL(raw, window.location.origin);
+          return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : null;
+        } catch {
+          return null;
+        }
+      }
+
+      function nowMs() {
+        return Date.now() + state.serverOffsetMs;
+      }
+
+      function formatSpan(sec) {
+        if (sec < 60) return `${sec} s`;
+        if (sec < 3600) {
+          const m = Math.floor(sec / 60), s = sec % 60;
+          return sec < 600 && s > 0 ? `${m} min ${s} s` : `${m} min`;
+        }
+        if (sec < 86400) return `${Math.floor(sec / 3600)} h`;
+        return `${Math.floor(sec / 86400)} d`;
+      }
+
+      function formatRelative(epochMs) {
+        if (epochMs == null) return "never";
+        const diffSec = Math.round((epochMs - nowMs()) / 1000);
+        if (diffSec === 0) return "now";
+        const unit = formatSpan(Math.abs(diffSec));
+        return diffSec > 0 ? `in ${unit}` : `${unit} ago`;
+      }
+
+      function formatCountdown(untilMs) {
+        const remSec = Math.max(0, Math.floor((untilMs - nowMs()) / 1000));
+        if (remSec <= 0) return null;
+        const h = Math.floor(remSec / 3600), m = Math.floor((remSec % 3600) / 60), s = remSec % 60;
+        const pad = (n) => String(n).padStart(2, "0");
+        return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+      }
+
+      function formatClock(epochMs, seconds = true) {
+        return new Date(epochMs).toLocaleTimeString("en-GB", {
+          hour: "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}), hour12: false,
+        });
+      }
+
+      function formatInterval(sec) {
+        return sec % 60 === 0 && sec >= 60 ? `every ${sec / 60} min` : `every ${sec} s`;
+      }
+
+      function parseSlugs(raw) {
+        return String(raw || "").split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+      }
+
+      function fieldsOf(group) {
+        return (state.status.fields || []).filter((f) => f.group === group);
+      }
+
+      // Paint only when the markup actually changed, so a 10 s poll never steals focus or a half-typed value.
+      function paint(node, html, force = false) {
+        if (!force && state.painted.get(node.id) === html) return false;
+        const active = document.activeElement;
+        const restoreId = active && node.contains(active) && active.id ? active.id : null;
+        const selStart = restoreId && typeof active.selectionStart === "number" ? active.selectionStart : null;
+        const selEnd = restoreId && typeof active.selectionEnd === "number" ? active.selectionEnd : null;
+        node.innerHTML = html;
+        state.painted.set(node.id, html);
+        if (restoreId) {
+          const next = document.getElementById(restoreId);
+          if (next) {
+            next.focus({ preventScroll: true });
+            if (selStart !== null && typeof next.setSelectionRange === "function") {
+              try { next.setSelectionRange(selStart, selEnd); } catch { /* not a text input */ }
+            }
+          }
+        }
+        return true;
+      }
+
+      // ---------- API ----------
+
+      class AuthError extends Error {
+        constructor() {
+          super("Unauthorized");
+          this.name = "AuthError";
+        }
+      }
+
+      async function apiFetch(path, options = {}) {
+        const headers = new Headers(options.headers || {});
+        if (options.body !== undefined && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+        const res = await fetch(path, { ...options, headers, credentials: "same-origin" });
+        if (res.status === 401) {
+          showLogin();
+          throw new AuthError();
+        }
+        if (res.status === 204) return null;
+        const contentType = res.headers.get("content-type") || "";
+        const data = contentType.includes("application/json")
+          ? await res.json().catch(() => null)
+          : await res.text().catch(() => "");
+        if (!res.ok) {
+          const msg = (data && typeof data === "object" && (data.error || data.message))
+            || (typeof data === "string" && data.trim())
+            || `Request failed (${res.status})`;
+          throw new Error(msg);
+        }
+        return data;
+      }
+
+      // ---------- Views & lifecycle ----------
+
+      function showLogin(errorMessage = "") {
+        stopTimers();
+        state.status = null;
+        state.drafts.clear();
+        state.expanded.clear();
+        state.groupFeedback.clear();
+        state.testFeedback.clear();
+        state.painted.clear();
+        state.catalog.open = false;
+        el.loadingView.hidden = true;
+        el.appView.hidden = true;
+        el.loginView.hidden = false;
+        el.loginError.textContent = errorMessage;
+        el.loginError.hidden = !errorMessage;
+        el.loginPassword.value = "";
+        el.loginPassword.focus();
+      }
+
+      function showApp() {
+        el.loadingView.hidden = true;
+        el.loginView.hidden = true;
+        if (el.appView.hidden) {
+          el.appView.hidden = false;
+          selectTab(tabFromHash() || state.tab, false);
+        }
+        startTimers();
+      }
+
+      function applyStatus(status) {
+        state.status = status;
+        if (typeof status.now === "number") state.serverOffsetMs = status.now - Date.now();
+        showApp();
+        renderAll();
+      }
+
+      async function fetchStatus(silent = false) {
+        try {
+          const status = await apiFetch("/api/status");
+          if (status) applyStatus(status);
+        } catch (err) {
+          if (err instanceof AuthError) return;
+          if (!silent && !state.status) el.loadingView.textContent = `Could not reach stargazer: ${err.message}`;
+        }
+      }
+
+      function startTimers() {
+        stopTimers();
+        state.pollTimer = window.setInterval(() => {
+          if (document.visibilityState === "visible") fetchStatus(true);
+        }, POLL_MS);
+        state.tickTimer = window.setInterval(() => {
+          if (state.status && document.visibilityState === "visible") updateLiveTimes();
+        }, 1000);
+      }
+
+      function stopTimers() {
+        if (state.pollTimer !== null) clearInterval(state.pollTimer);
+        if (state.tickTimer !== null) clearInterval(state.tickTimer);
+        state.pollTimer = state.tickTimer = null;
+      }
+
+      // ---------- Tabs ----------
+
+      function tabFromHash() {
+        const h = location.hash.replace("#", "");
+        return TABS.includes(h) ? h : null;
+      }
+
+      function selectTab(tab, focus) {
+        state.tab = tab;
+        for (const t of el.tabs) {
+          const on = t.dataset.tab === tab;
+          t.setAttribute("aria-selected", on ? "true" : "false");
+          t.tabIndex = on ? 0 : -1;
+          if (on && focus) t.focus();
+        }
+        for (const [id, panel] of Object.entries(el.panels)) panel.hidden = id !== tab;
+        if (location.hash !== `#${tab}`) history.replaceState(null, "", `#${tab}`);
+      }
+
+      for (const t of el.tabs) {
+        t.addEventListener("click", () => selectTab(t.dataset.tab, false));
+        t.addEventListener("keydown", (e) => {
+          const i = TABS.indexOf(t.dataset.tab);
+          const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: TABS.length - 1 }[e.key];
+          if (to === undefined) return;
+          e.preventDefault();
+          selectTab(TABS[(to + TABS.length) % TABS.length], true);
+        });
+      }
+      window.addEventListener("hashchange", () => {
+        const t = tabFromHash();
+        if (t && !el.appView.hidden) selectTab(t, false);
+      });
+      // In-page links to a tab ("#shop") switch tabs and land on the panel.
+      document.addEventListener("click", (e) => {
+        const a = e.target.closest("a[data-goto]");
+        if (!a) return;
+        e.preventDefault();
+        selectTab(a.dataset.goto, false);
+        const target = a.dataset.focus ? document.getElementById(a.dataset.focus) : el.panels[a.dataset.goto];
+        if (target) target.focus();
+        window.scrollTo({ top: 0 });
+      });
+
+      // ---------- Rendering ----------
+
+      function renderAll() {
+        if (!state.status) return;
+        renderClock();
+        renderNotes();
+        renderLog();
+        renderChannels();
+        renderShop();
+        renderActivity();
+      }
+
+      function renderClock() {
+        const s = state.status;
+        const parts = [];
+        if (s.lastCheckAt != null) parts.push(`<span class="last">last look <b>${esc(formatClock(s.lastCheckAt))}</b> · </span>`);
+        else parts.push(`<span class="last">no look yet · </span>`);
+        if (state.checkingNow) parts.push(`looking <b>now</b>`);
+        else if (s.nextCheckAt != null) {
+          const rel = formatRelative(s.nextCheckAt);
+          parts.push(rel === "now" || rel.endsWith("ago") ? `looking <b>now</b>` : `next look <b>${esc(rel)}</b>`);
+        } else parts.push(`<span class="warn">not looking until the notes below are fixed</span>`);
+        el.clock.innerHTML = parts.join("");
+        for (const b of el.checkNow) {
+          b.disabled = state.checkingNow;
+          b.textContent = state.checkingNow ? "Looking…" : "Look now";
+        }
+      }
+
+      // Which tab fixes a problem: a field key in the message names its group; otherwise by subject.
+      function problemTab(text) {
+        const key = (text.match(/\(([A-Z_]+)\)/) || [])[1];
+        const field = key && (state.status.fields || []).find((f) => f.key === key);
+        if (field) return field.group === "shop" || field.group === "checkout" ? "shop" : "channels";
+        if (/channel|email|pushover|ntfy|telegram|discord|gotify|webhook/i.test(text)) return "channels";
+        return "shop";
+      }
+
+      function renderNotes() {
+        const s = state.status;
+        const notes = [];
+        const go = (tab, label) => `<a href="#${tab}" data-goto="${tab}">${label}</a>`;
+        for (const p of s.problems || []) {
+          const tab = problemTab(p);
+          notes.push(`<p>${esc(p)} ${go(tab, tab === "shop" ? "Open Shop" : "Open Channels")}</p>`);
+        }
+        if (s.lastError) notes.push(`<p>The last look failed: ${esc(s.lastError)} ${go("activity", "See activity")}</p>`);
+        if (s.cookie === "expired") {
+          notes.push(`<p class="soft">The shop no longer accepts your cart cookie, so holds go to stargazer's own cart. ${go("shop", "Replace it")}</p>`);
+        }
+        paint(el.notes, notes.join(""));
+        const tabsWithProblems = new Set((s.problems || []).map(problemTab));
+        el.marks.shop.hidden = !tabsWithProblems.has("shop") && s.cookie !== "expired";
+        el.marks.channels.hidden = !tabsWithProblems.has("channels");
+        el.marks.log.hidden = !(s.products || []).some((p) => p.watch === "alerted");
+      }
+
+      // The observation track: one tick per check, a gold star where stock appeared, the hold to its end.
+      function trackHtml(p, interval) {
+        const now = nowMs();
+        const iv = Math.max(1, interval) * 1000;
+        const alerted = p.watch === "alerted" && p.alertedAt != null;
+        const hold = alerted ? p.hold : null;
+        let start, end;
+        if (alerted) {
+          end = hold ? (hold.until != null ? Math.max(hold.until, now) : now + 4 * iv) : now + 2 * iv;
+          const lead = Math.max(8 * iv, (end - p.alertedAt) * 0.6);
+          start = Math.min(p.alertedAt, now) - lead;
+        } else {
+          end = now;
+          start = now - 24 * iv;
+        }
+        const x = (t) => (2 + 96 * Math.min(1, Math.max(0, (t - start) / (end - start)))).toFixed(2);
+        const parts = [`<line class="base" x1="0" y1="14" x2="100%" y2="14"/>`];
+
+        // Past checks, every interval back from the last one; thinned when there would be too many.
+        const last = p.checkedAt;
+        let stride = 1;
+        if (last != null) {
+          const n = Math.floor((last - start) / iv);
+          stride = Math.max(1, Math.ceil(n / 48));
+          for (let t = last; t >= start; t -= iv * stride) {
+            parts.push(`<line class="tk" x1="${x(t)}%" y1="10" x2="${x(t)}%" y2="18"/>`);
+          }
+        }
+        if (alerted) {
+          const sx = x(p.alertedAt);
+          const ex = hold ? x(end) : x(now);
+          if (hold) parts.push(`<rect class="wash" x="${sx}%" y="11" width="${(ex - sx).toFixed(2)}%" height="6"/>`);
+          parts.push(`<line class="hold" x1="${sx}%" y1="14" x2="${ex}%" y2="14"/>`);
+          if (hold && hold.until != null) parts.push(`<line class="end" x1="${ex}%" y1="7" x2="${ex}%" y2="21"/>`);
+          parts.push(`<line class="now" x1="${x(now)}%" y1="7" x2="${x(now)}%" y2="21"/>`);
+          parts.push(`<svg x="${sx}%" y="14" overflow="visible">${ICON.star}</svg>`);
+        } else {
+          parts.push(`<line class="now" x1="${x(now)}%" y1="6" x2="${x(now)}%" y2="22"/>`);
+        }
+
+        const every = last == null ? "no look yet" : stride === 1 ? formatInterval(interval) : `a tick ${formatInterval(interval * stride)}`;
+        let right = `<span>now</span>`;
+        if (hold && hold.until != null) right = `<span class="g">held until ${esc(formatClock(hold.until, false))}</span>`;
+        else if (alerted) right = `<span class="g">back ${esc(formatClock(p.alertedAt, false))}</span>`;
+        const label = alerted
+          ? `Checks ${every}; back in stock at ${formatClock(p.alertedAt)}${hold && hold.until != null ? `, held until ${formatClock(hold.until)}` : ""}.`
+          : `Checks ${every} up to now.`;
+        return `
+          <div class="track">
+            <svg role="img" aria-label="${esc(label)}">${parts.join("")}</svg>
+            <div class="lbl" aria-hidden="true"><span>${esc(formatClock(start, false))}</span><span>${esc(every)}</span>${right}</div>
+          </div>`;
+      }
+
+      function entryHtml(p, number, interval) {
+        const href = safeUrl(p.url);
+        const busy = state.busyResetSlugs.has(p.slug);
+        const stock = typeof p.stock === "number" ? p.stock : null;
+        const alerted = p.watch === "alerted";
+        const sub = [p.name ? p.slug : null, p.price].filter(Boolean).join(" · ");
+        const fig = stock == null
+          ? `<span class="n" aria-hidden="true">&nbsp;</span><span class="u">not seen yet</span>`
+          : `<span class="n">${stock}</span><span class="u">${stock > 0 ? "in stock" : "sold out"}</span>`;
+        const open = href
+          ? `<a id="open-${esc(p.slug)}" class="btn ${alerted ? "gold" : ""}" href="${esc(href)}" target="_blank" rel="noopener noreferrer">Open product</a>`
+          : "";
+
+        let note = "";
+        if (alerted) {
+          const letGo = `<button id="rearm-${esc(p.slug)}" type="button" class="btn" data-action="rearm" data-slug="${esc(p.slug)}" title="Release the hold and go back to watching" ${busy ? "disabled" : ""}>${busy ? "Letting go…" : "Let it go"}</button>`;
+          if (p.hold) {
+            const mine = p.hold.cart === "yours";
+            const left = p.hold.until != null ? formatCountdown(p.hold.until) : null;
+            const timer = p.hold.until == null
+              ? ""
+              : `<span>${left ? "for" : ""}</span><span class="t ${left ? "" : "over"}" data-hold-until="${p.hold.until}">${esc(left || "the shop's hold has run out")}</span>`;
+            note = `
+              <div class="note">
+                <span class="held">${mine ? "Held in your cart" : "Held in stargazer's cart"}</span>${timer}
+                <span class="acts2">${open}${letGo}</span>
+                ${mine ? "" : `<span class="why">The alert link moves it to you; open it from the notification on your phone.</span>`}
+              </div>`;
+          } else {
+            note = `
+              <div class="note">
+                <span class="held">Back in stock, not held</span>
+                <span class="acts2">${open}${letGo}</span>
+                <span class="why">The cart would not take it; stargazer keeps trying on every look. Activity has the reason.</span>
+              </div>`;
+          }
+        } else if (p.watch === "handedOff") {
+          note = `
+            <div class="note">
+              <span class="held">Handed to you</span>
+              <span class="acts2">${open}<button id="rearm-${esc(p.slug)}" type="button" class="btn" data-action="rearm" data-slug="${esc(p.slug)}" ${busy ? "disabled" : ""}>${busy ? "Re-arming…" : "Watch again"}</button></span>
+              <span class="why">stargazer watches again by itself once it sells out.</span>
+            </div>`;
+        }
+
+        return `
+          <article class="entry ${alerted ? "hit" : ""}" aria-labelledby="pn-${esc(p.slug)}">
+            <span class="no" aria-hidden="true">${number}</span>
+            <div>
+              <h3 id="pn-${esc(p.slug)}">${esc(p.name || p.slug)}</h3>
+              ${sub ? `<p class="sub">${esc(sub)}</p>` : ""}
+            </div>
+            <p class="fig">${fig}</p>
+            ${trackHtml(p, state.status.intervalSeconds || 60)}
+            ${note}
+          </article>`;
+      }
+
+      function renderLog() {
+        const s = state.status;
+        const products = s.products || [];
+        if (products.length === 0) {
+          paint(el.panels.log, `
+            <div class="empty">
+              <h2>Nothing to watch yet.</h2>
+              <p>Choose the products stargazer should keep an eye on. Their entries will appear here, one line per product, with every look marked.</p>
+              <a class="btn solid" href="#shop" data-goto="shop" data-focus="field-PRODUCTS">Pick products in Shop</a>
+            </div>`);
+          return;
+        }
+        // Entry numbers follow the order in PRODUCTS; the newest restock comes first.
+        const numbered = products.map((p, i) => ({ p, n: i + 1 }));
+        numbered.sort((a, b) => (b.p.alertedAt ?? -Infinity) - (a.p.alertedAt ?? -Infinity));
+        const noChannel = !(s.channels || []).some((c) => c.configured);
+        paint(el.panels.log, `
+          ${numbered.map(({ p, n }) => entryHtml(p, n, s.intervalSeconds)).join("")}
+          ${noChannel ? `<div class="empty"><h2>No one would hear about it.</h2><p>No notification channel is set up, so a restock would only show up on this page.</p><a class="btn" href="#channels" data-goto="channels">Set up a channel</a></div>` : ""}`);
+      }
+
+      function sourceText(source) {
+        return source === "ui" ? "dashboard" : source === "env" ? "env" : "not set";
+      }
+
+      function draftValue(field) {
+        if (state.drafts.has(field.key)) return state.drafts.get(field.key);
+        return field.secret ? "" : field.value ?? "";
+      }
+
+      function dirtyFields(groupId) {
+        const dirty = {};
+        for (const f of fieldsOf(groupId)) {
+          if (!state.drafts.has(f.key)) continue;
+          const v = state.drafts.get(f.key);
+          if (f.secret ? v.length > 0 : v !== (f.value ?? "")) dirty[f.key] = v;
+        }
+        return dirty;
+      }
+
+      const COOKIE_STATE = {
+        unset: "Not set. When something comes back, stargazer holds it in its own cart and the alert link hands it over.",
+        unchecked: "Set, not checked against the shop yet; the next look will tell.",
+        valid: "Accepted by the shop: holds go straight into your cart.",
+        expired: "The shop no longer accepts it. Holds fall back to stargazer's own cart until you paste a fresh one.",
+      };
+
+      function fieldHtml(field) {
+        const val = draftValue(field);
+        const id = `field-${field.key}`;
+        const helpId = `help-${field.key}`;
+        const placeholder = field.secret && field.source !== "unset" ? "•••••• set, type to replace" : field.placeholder || "";
+        let control;
+        if (field.key === "LANGUAGE" || field.key === "INTERVAL_SECONDS") {
+          const opts = field.key === "LANGUAGE"
+            ? [["en", "English"], ["es", "Español"]]
+            : INTERVALS.map((n) => [String(n), formatInterval(n)]);
+          const current = val || (field.key === "LANGUAGE" ? "en" : "60");
+          if (!opts.some(([v]) => v === current)) opts.unshift([current, field.key === "LANGUAGE" ? current : formatInterval(Number(current))]);
+          control = `<span class="sel"><select id="${id}" data-field-key="${field.key}" aria-describedby="${helpId}">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === current ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></span>`;
+        } else {
+          const input = `<input id="${id}" type="${field.secret ? "password" : "text"}" class="underline" data-field-key="${field.key}" value="${esc(val)}" placeholder="${esc(placeholder)}" autocomplete="${field.secret ? "new-password" : "off"}" spellcheck="false" aria-describedby="${helpId}" />`;
+          control = field.key === "PRODUCTS"
+            ? `<span class="inline">${input}<button type="button" class="link" data-action="open-catalog" aria-expanded="${state.catalog.open}" aria-controls="picker">Pick from shop</button></span>`
+            : input;
+        }
+        const cookie = field.key === "CART_COOKIE" && state.status.cookie
+          ? `<p class="state">${esc(COOKIE_STATE[state.status.cookie] || "")}</p>`
+          : "";
+        return `
+          <div class="field">
+            <label for="${id}">${esc(field.label)}</label>
+            <div class="ctl">${control}</div>
+            <span class="src ${field.source === "ui" ? "ui" : ""}" title="${field.source === "ui" ? "Set in this dashboard" : field.source === "env" ? "From a Worker variable or secret" : "Not set anywhere"}">${sourceText(field.source)}</span>
+            ${cookie}
+            ${field.help ? `<p id="${helpId}" class="help">${esc(field.help)}</p>` : ""}
+            ${field.source === "ui" ? `<button type="button" class="link reset" data-action="reset-field" data-field-key="${field.key}">Reset to env</button>` : ""}
+          </div>
+          ${field.key === "PRODUCTS" && state.catalog.open ? pickerHtml() : ""}`;
+      }
+
+      function saveHtml(groupId, label) {
+        const dirty = Object.keys(dirtyFields(groupId)).length > 0;
+        const busy = state.busyGroups.has(groupId);
+        const fb = state.groupFeedback.get(groupId);
+        return `
+          <div class="save" data-save="${groupId}">
+            ${fb ? `<span class="fbx ${fb.kind}" role="status">${esc(fb.text)}</span>` : ""}
+            <span class="dirty" ${dirty ? "" : "hidden"}>unsaved</span>
+            <button type="submit" class="btn solid" ${busy || !dirty ? "disabled" : ""}>${busy ? "Saving…" : label}</button>
+          </div>`;
+      }
+
+      function channelState(ch) {
+        const fields = state.status.fields || [];
+        const req = (REQUIRED[ch.id] || []).map((k) => fields.find((f) => f.key === k)).filter(Boolean);
+        if (ch.configured) {
+          const shown = req.find((f) => !f.secret && f.value);
+          return { ok: true, html: shown ? `ready · <span class="mono">${esc(shown.value.replace(/^https?:\/\//, ""))}</span>` : "ready" };
+        }
+        const missing = req.filter((f) => f.source === "unset");
+        if (missing.length === 0) return { ok: false, html: "filled in, but not active yet; see the note at the top" };
+        return { ok: false, html: `needs ${esc(missing.map((f) => f.label).join(", "))}` };
+      }
+
+      function renderChannels() {
+        const channels = state.status.channels || [];
+        const on = channels.filter((c) => c.configured).length;
+        const rows = channels.map((ch) => {
+          const open = state.expanded.has(ch.id);
+          const st = channelState(ch);
+          const testing = state.busyTests.has(ch.id);
+          const tfb = state.testFeedback.get(ch.id);
+          return `
+            <div class="chan">
+              <div class="row">
+                <button type="button" class="name" data-action="toggle-channel" data-channel="${ch.id}" aria-expanded="${open}" aria-controls="ch-${ch.id}">
+                  ${tickSvg(ch.configured)}<span>${esc(ch.label)}</span>${ICON.chev}
+                  <span class="sr-only">${ch.configured ? "set up" : "not set up"}</span>
+                </button>
+                <span class="state ${st.ok ? "ok" : ""}">${st.html}</span>
+                <span class="side">
+                  ${ch.configured
+                    ? `<button type="button" class="link" data-action="send-test" data-channel="${ch.id}" ${testing ? "disabled" : ""}>${testing ? "Sending…" : "Send test"}</button>`
+                    : `<button type="button" class="link" data-action="toggle-channel" data-channel="${ch.id}" aria-expanded="${open}" aria-controls="ch-${ch.id}">${open ? "Close" : "Set up"}</button>`}
+                </span>
+              </div>
+              ${tfb ? `<p class="fb ${tfb.kind}" role="status">${esc(tfb.text)}</p>` : ""}
+              <form id="ch-${ch.id}" class="fields" data-group-form="${ch.id}" ${open ? "" : "hidden"}>
+                ${fieldsOf(ch.id).map(fieldHtml).join("")}
+                ${saveHtml(ch.id, `Save ${ch.label}`)}
+              </form>
+            </div>`;
+        }).join("");
+        paint(el.panels.channels, `
+          <h2 class="ph">Channels <span>${on} of ${channels.length} set up</span></h2>
+          ${on === 0 ? `<div class="empty"><h2>No channel is set up yet.</h2><p>Without one, a restock only shows up on this page. Open a channel below and fill in its settings; Pushover or ntfy wake a phone fastest.</p></div>` : ""}
+          ${rows}`);
+      }
+
+      function renderShop() {
+        paint(el.panels.shop, `
+          <h2 class="ph">Shop <span>dashboard values win over env</span></h2>
+          <form class="fields" data-group-form="shop">
+            ${fieldsOf("shop").map(fieldHtml).join("")}
+            ${saveHtml("shop", "Save shop settings")}
+          </form>
+          <h2 class="ph" id="checkout">Checkout <span>optional</span></h2>
+          <div class="prose">
+            <p>The shop's checkout has a CAPTCHA, so the last step stays in your browser. With the
+            <a class="link" href="/stargazer.user.js" target="_blank" rel="noopener">stargazer userscript</a>
+            installed (Tampermonkey or Violentmonkey; on Android, Firefox with either), the alert link puts the
+            item in that browser's cart and opens the checkout with the details below filled in and the terms ticked.
+            You solve the CAPTCHA and pay. Once the order is placed, the payment page reaches you on every channel.</p>
+            <p>Without the userscript the alert link just opens the product. Leave the details empty and the
+            userscript only fills your cart.</p>
+          </div>
+          <form class="fields" data-group-form="checkout">
+            ${fieldsOf("checkout").map(fieldHtml).join("")}
+            ${saveHtml("checkout", "Save checkout details")}
+          </form>`);
+      }
+
+      function pickerHtml() {
+        const { loading, error, items, selected, filter } = state.catalog;
+        let body;
+        if (loading) body = `<p class="msg">Reading the shop's listing…</p>`;
+        else if (error) body = `<p class="msg err" role="alert">Could not read the shop's listing: ${esc(error)}</p>`;
+        else {
+          const q = filter.trim().toLowerCase();
+          const visible = q ? items.filter((it) => `${it.name} ${it.slug}`.toLowerCase().includes(q)) : items;
+          body = visible.length === 0
+            ? `<p class="msg">${items.length === 0 ? "The shop URL lists no products." : "Nothing matches that filter."}</p>`
+            : `<ul class="picker-list">${visible.map((it) => {
+                const img = safeUrl(it.imageUrl);
+                const inStock = typeof it.stock === "number" && it.stock > 0;
+                return `
+                  <li><label class="pick">
+                    <input type="checkbox" data-catalog-slug="${esc(it.slug)}" ${selected.has(it.slug) ? "checked" : ""} />
+                    ${img ? `<img src="${esc(img)}" alt="" loading="lazy" />` : `<span class="ph-img">${ICON.img}</span>`}
+                    <span><span class="nm">${esc(it.name)}</span><span class="meta">${esc(it.slug)} · ${esc(it.price)}</span></span>
+                    <span class="stk ${inStock ? "in" : ""}">${inStock ? `${it.stock} in stock` : "sold out"}</span>
+                  </label></li>`;
+              }).join("")}</ul>`;
+        }
+        return `
+          <div id="picker" class="picker" role="group" aria-labelledby="picker-title">
+            <div class="picker-head">
+              <h3 id="picker-title">On the shop now</h3>
+              <label class="sr-only" for="catalog-search">Filter the shop's products</label>
+              <input id="catalog-search" class="underline" type="search" placeholder="filter by name or slug" value="${esc(filter)}" autocomplete="off" />
+            </div>
+            <div id="picker-body">${body}</div>
+            <div class="picker-foot">
+              <span class="count" id="catalog-count">${selected.size} chosen</span>
+              <button type="button" class="link" data-action="close-catalog">Cancel</button>
+              <button type="button" class="btn solid" data-action="apply-catalog" ${loading || error ? "disabled" : ""}>Use these</button>
+            </div>
+          </div>`;
+      }
+
+      function renderActivity() {
+        const events = state.status.events || [];
+        if (events.length === 0) {
+          paint(el.panels.activity, `
+            <h2 class="ph">Activity</h2>
+            <div class="empty"><h2>Nothing written yet.</h2><p>The first look will write here, and every restock, hold and failure after it.</p></div>`);
+          return;
+        }
+        const today = new Date(nowMs()).toDateString();
+        const yesterday = new Date(nowMs() - 86_400_000).toDateString();
+        let lastDay = null;
+        const items = [];
+        for (const ev of events) {
+          const day = new Date(ev.at).toDateString();
+          if (day !== lastDay) {
+            const label = day === today ? "Today" : day === yesterday ? "Yesterday"
+              : new Date(ev.at).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
+            items.push(`<li class="day">${esc(label)}</li>`);
+            lastDay = day;
+          }
+          const level = ev.level === "alert" || ev.level === "error" ? ev.level : "info";
+          items.push(`
+            <li class="ev ${level}">
+              <time datetime="${new Date(ev.at).toISOString()}" title="${esc(formatRelative(ev.at))}">${esc(formatClock(ev.at))}</time>
+              ${ev.slug ? `<span class="slug">${esc(ev.slug)}</span>` : ""}${esc(ev.message)}
+            </li>`);
+        }
+        paint(el.panels.activity, `
+          <h2 class="ph">Activity <span>last ${events.length} ${events.length === 1 ? "entry" : "entries"}</span></h2>
+          <ol class="events">${items.join("")}</ol>`);
+      }
+
+      function updateLiveTimes() {
+        renderClock();
+        for (const node of document.querySelectorAll("[data-hold-until]")) {
+          const left = formatCountdown(Number(node.dataset.holdUntil));
+          node.textContent = left || "the shop's hold has run out";
+          node.classList.toggle("over", !left);
+          if (!left && node.previousElementSibling) node.previousElementSibling.textContent = "";
+        }
+      }
+
+      // ---------- Catalog picker (inline under Products) ----------
+
+      async function openCatalog() {
+        const productsField = (state.status?.fields || []).find((f) => f.key === "PRODUCTS");
+        state.catalog = {
+          open: true, loading: true, error: null, items: [], filter: "",
+          selected: new Set(parseSlugs(productsField ? draftValue(productsField) : "")),
+        };
+        renderShop();
+        $("catalog-search")?.focus();
+        try {
+          const items = await apiFetch("/api/catalog");
+          state.catalog.items = Array.isArray(items) ? items : [];
+        } catch (err) {
+          if (err instanceof AuthError) return;
+          state.catalog.error = err.message || "unknown error";
+        }
+        state.catalog.loading = false;
+        if (state.catalog.open) renderShop();
+      }
+
+      function closeCatalog(focusTrigger = true) {
+        if (!state.catalog.open) return;
+        state.catalog.open = false;
+        renderShop();
+        if (focusTrigger) el.panels.shop.querySelector("[data-action='open-catalog']")?.focus();
+      }
+
+      function applyCatalog() {
+        state.drafts.set("PRODUCTS", Array.from(state.catalog.selected).join(", "));
+        state.groupFeedback.delete("shop");
+        state.catalog.open = false;
+        renderShop();
+        $("field-PRODUCTS")?.focus();
+      }
+
+      // ---------- Mutations ----------
+
+      async function saveGroup(groupId) {
+        const dirty = dirtyFields(groupId);
+        if (Object.keys(dirty).length === 0) return;
+        state.busyGroups.add(groupId);
+        state.groupFeedback.delete(groupId);
+        renderSettings();
+        try {
+          const updated = await apiFetch("/api/settings", { method: "PUT", body: JSON.stringify({ values: dirty }) });
+          for (const key of Object.keys(dirty)) state.drafts.delete(key);
+          state.groupFeedback.set(groupId, { kind: "ok", text: "Saved." });
+          if (updated) applyStatus(updated);
+        } catch (err) {
+          if (err instanceof AuthError) return;
+          state.groupFeedback.set(groupId, { kind: "err", text: `Not saved: ${err.message}` });
+        } finally {
+          state.busyGroups.delete(groupId);
+          if (state.status) renderSettings();
+        }
+      }
+
+      async function resetFieldToEnv(fieldKey) {
+        const field = (state.status?.fields || []).find((f) => f.key === fieldKey);
+        const groupId = field ? field.group : "shop";
+        state.busyGroups.add(groupId);
+        state.groupFeedback.delete(groupId);
+        renderSettings();
+        try {
+          const updated = await apiFetch("/api/settings", { method: "PUT", body: JSON.stringify({ values: { [fieldKey]: null } }) });
+          state.drafts.delete(fieldKey);
+          state.groupFeedback.set(groupId, { kind: "ok", text: `${field ? field.label : fieldKey} now comes from env.` });
+          if (updated) applyStatus(updated);
+        } catch (err) {
+          if (err instanceof AuthError) return;
+          state.groupFeedback.set(groupId, { kind: "err", text: `Not reset: ${err.message}` });
+        } finally {
+          state.busyGroups.delete(groupId);
+          if (state.status) renderSettings();
+        }
+      }
+
+      async function sendChannelTest(channelId) {
+        state.busyTests.add(channelId);
+        state.testFeedback.delete(channelId);
+        renderChannels();
+        try {
+          const res = await apiFetch("/api/test", { method: "POST", body: JSON.stringify({ channel: channelId }) });
+          state.testFeedback.set(channelId, res && res.ok
+            ? { kind: "ok", text: "Test sent. It should arrive in a few seconds." }
+            : { kind: "err", text: `The test did not go out: ${(res && res.error) || "no reason given"}` });
+        } catch (err) {
+          if (err instanceof AuthError) return;
+          state.testFeedback.set(channelId, { kind: "err", text: `The test did not go out: ${err.message}` });
+        } finally {
+          state.busyTests.delete(channelId);
+          if (state.status) renderChannels();
+        }
+      }
+
+      async function triggerCheckNow() {
+        if (state.checkingNow) return;
+        state.checkingNow = true;
+        renderClock();
+        try {
+          const updated = await apiFetch("/api/check", { method: "POST" });
+          state.checkingNow = false;
+          if (updated) applyStatus(updated);
+        } catch (err) {
+          if (err instanceof AuthError) return;
+          if (state.status) {
+            state.status.lastError = err.message;
+            renderNotes();
+          }
+        } finally {
+          state.checkingNow = false;
+          if (state.status) renderClock();
+        }
+      }
+
+      async function rearmProduct(slug) {
+        if (state.busyResetSlugs.has(slug)) return;
+        state.busyResetSlugs.add(slug);
+        renderLog();
+        try {
+          const updated = await apiFetch(`/api/products/${encodeURIComponent(slug)}/reset`, { method: "POST" });
+          if (updated) applyStatus(updated);
+        } catch (err) {
+          if (err instanceof AuthError) return;
+          if (state.status) {
+            state.status.lastError = err.message;
+            renderNotes();
+          }
+        } finally {
+          state.busyResetSlugs.delete(slug);
+          if (state.status) renderLog();
+        }
+      }
+
+      function renderSettings() {
+        renderChannels();
+        renderShop();
+      }
+
+      // ---------- Events ----------
+
+      el.loginForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const password = el.loginPassword.value;
+        if (!password) {
+          el.loginError.textContent = "Type the password first.";
+          el.loginError.hidden = false;
+          el.loginPassword.focus();
+          return;
+        }
+        el.loginSubmit.disabled = true;
+        el.loginSubmit.textContent = "Opening…";
+        el.loginError.hidden = true;
+        try {
+          const res = await fetch("/api/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify({ password }),
+          });
+          if (res.status === 401) {
+            el.loginError.textContent = "That is not the password. Try again.";
+            el.loginError.hidden = false;
+            el.loginPassword.select();
+            el.loginPassword.focus();
+            return;
+          }
+          if (res.status === 429) {
+            const data = await res.json().catch(() => null);
+            const tail = String(data?.error || "").split(";")[1]?.trim();
+            el.loginError.textContent = `Too many wrong passwords. ${tail ? `${tail[0].toUpperCase()}${tail.slice(1)}.` : "Wait a few minutes, then try again."}`;
+            el.loginError.hidden = false;
+            return;
+          }
+          if (!res.ok) throw new Error(`stargazer answered ${res.status}`);
+          el.loginPassword.value = "";
+          await fetchStatus();
+        } catch (err) {
+          el.loginError.textContent = `Could not open the log: ${err.message || "no connection"}. Try again.`;
+          el.loginError.hidden = false;
+        } finally {
+          el.loginSubmit.disabled = false;
+          el.loginSubmit.textContent = "Open the log";
+        }
+      });
+
+      el.logoutBtn.addEventListener("click", async () => {
+        try {
+          await fetch("/api/logout", { method: "POST", credentials: "same-origin" });
+        } finally {
+          showLogin();
+        }
+      });
+
+      for (const b of el.checkNow) b.addEventListener("click", triggerCheckNow);
+
+      el.panels.log.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-action='rearm']");
+        if (btn && btn.dataset.slug) rearmProduct(btn.dataset.slug);
+      });
+
+      // Live draft tracking without re-rendering on every keystroke.
+      function updateSaveChrome(groupId) {
+        const dirty = Object.keys(dirtyFields(groupId)).length > 0;
+        const save = document.querySelector(`[data-save="${CSS.escape(groupId)}"]`);
+        if (!save) return;
+        save.querySelector(".dirty").hidden = !dirty;
+        save.querySelector(".fbx")?.remove();
+        const submit = save.querySelector("button[type='submit']");
+        if (!state.busyGroups.has(groupId)) submit.disabled = !dirty;
+      }
+
+      function handleFieldInput(e) {
+        if (e.target.id === "catalog-search") {
+          state.catalog.filter = e.target.value;
+          const html = pickerHtml();
+          const tmp = document.createElement("div");
+          tmp.innerHTML = html;
+          $("picker-body").replaceWith(tmp.querySelector("#picker-body"));
+          return;
+        }
+        const cb = e.target.closest("[data-catalog-slug]");
+        if (cb) {
+          if (cb.checked) state.catalog.selected.add(cb.dataset.catalogSlug);
+          else state.catalog.selected.delete(cb.dataset.catalogSlug);
+          $("catalog-count").textContent = `${state.catalog.selected.size} chosen`;
+          return;
+        }
+        const input = e.target.closest("[data-field-key]");
+        if (!input || !state.status) return;
+        const field = (state.status.fields || []).find((f) => f.key === input.dataset.fieldKey);
+        if (!field) return;
+        const val = input.value;
+        if (field.secret ? val.length > 0 : val !== (field.value ?? "")) state.drafts.set(field.key, val);
+        else state.drafts.delete(field.key);
+        state.groupFeedback.delete(field.group);
+        updateSaveChrome(field.group);
+      }
+
+      function handleSettingsClick(e) {
+        const act = e.target.closest("[data-action]");
+        if (!act) return;
+        switch (act.dataset.action) {
+          case "toggle-channel": {
+            const id = act.dataset.channel;
+            if (state.expanded.has(id)) state.expanded.delete(id);
+            else state.expanded.add(id);
+            renderChannels();
+            document.querySelector(`[data-action='toggle-channel'][data-channel="${CSS.escape(id)}"]`)?.focus();
+            if (state.expanded.has(id)) document.querySelector(`#ch-${CSS.escape(id)} input, #ch-${CSS.escape(id)} select`)?.focus();
+            break;
+          }
+          case "reset-field": resetFieldToEnv(act.dataset.fieldKey); break;
+          case "send-test": sendChannelTest(act.dataset.channel); break;
+          case "open-catalog": state.catalog.open ? closeCatalog(false) : openCatalog(); break;
+          case "close-catalog": closeCatalog(); break;
+          case "apply-catalog": applyCatalog(); break;
+        }
+      }
+
+      for (const panel of [el.panels.channels, el.panels.shop]) {
+        panel.addEventListener("input", handleFieldInput);
+        panel.addEventListener("change", handleFieldInput);
+        panel.addEventListener("click", handleSettingsClick);
+        panel.addEventListener("submit", (e) => {
+          const form = e.target.closest("[data-group-form]");
+          if (!form) return;
+          e.preventDefault();
+          saveGroup(form.dataset.groupForm);
+        });
+      }
+
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && state.catalog.open) closeCatalog();
+      });
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && state.status) fetchStatus(true);
+      });
+
+      fetchStatus();
+    })();
+  </script>
+</body>
+</html>
