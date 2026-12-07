@@ -378,6 +378,9 @@
     .underline::placeholder { color: var(--ink-3); opacity: 1; }
     .inline { display: flex; gap: 14px; align-items: baseline; }
     .inline .underline { flex: 1; min-width: 0; }
+    .underline.area { resize: vertical; font-size: 13px; line-height: 1.55; }
+    .inline { align-items: flex-start; }
+    .fig .n.word { font-size: 18px; text-transform: uppercase; letter-spacing: .08em; }
     .sel { position: relative; display: block; }
     .sel select {
       appearance: none; -webkit-appearance: none;
@@ -588,7 +591,7 @@
         testFeedback: new Map(), // channelId -> { kind, text }
         busyGroups: new Set(),
         busyTests: new Set(),
-        busyResetSlugs: new Set(),
+        busyReset: new Set(), // product URLs being re-armed
         checkingNow: false,
         pauseOpen: false,
         pauseBusy: false,
@@ -718,9 +721,44 @@
         return sec % 60 === 0 && sec >= 60 ? `every ${sec / 60} min` : `every ${sec} s`;
       }
 
-      function parseSlugs(raw) {
-        return String(raw || "").split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+      // PRODUCTS entries are URLs, or slugs under the shop URL; the picker works with URLs.
+      // Same spelling as the server (src/shops/url.ts), so the picker recognises what is already watched.
+      function normalizeUrl(value) {
+        try {
+          const u = new URL(value);
+          u.hash = "";
+          if (u.pathname.length > 1) u.pathname = u.pathname.replace(/\/+$/, "");
+          return u.href;
+        } catch {
+          return value;
+        }
       }
+
+      // Like the server: a comma inside a URL belongs to it unless another URL follows.
+      function splitProducts(value) {
+        const out = [];
+        for (const token of String(value || "").split(/\s+/).filter(Boolean)) {
+          const items = [];
+          for (const piece of token.split(",")) {
+            if (!piece) continue;
+            const last = items.length - 1;
+            if (last >= 0 && /^https?:\/\//i.test(items[last]) && !/^https?:\/\//i.test(piece)) items[last] += "," + piece;
+            else items.push(piece);
+          }
+          out.push(...items);
+        }
+        return out;
+      }
+
+      function productUrls(raw) {
+        const shopField = (state.status?.fields || []).find((f) => f.key === "SHOP_URL");
+        const base = (shopField && draftValue(shopField) || "").split(/[?#]/)[0];
+        return splitProducts(raw).map((e) =>
+          normalizeUrl(/^https?:\/\//i.test(e) ? e : base ? `${normalizeUrl(base)}/${encodeURIComponent(e)}` : e));
+      }
+
+      // A stable DOM id for a product URL.
+      const pid = (url) => "p" + Array.from(url).reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 7).toString(36).replace("-", "n");
 
       function fieldsOf(group) {
         return (state.status.fields || []).filter((f) => f.group === group);
@@ -1066,20 +1104,23 @@
 
       function entryHtml(p, number, interval) {
         const href = safeUrl(p.url);
-        const busy = state.busyResetSlugs.has(p.slug);
+        const busy = state.busyReset.has(p.url);
+        const id = pid(p.url);
         const stock = typeof p.stock === "number" ? p.stock : null;
         const alerted = p.watch === "alerted";
-        const sub = [p.name ? p.slug : null, p.price].filter(Boolean).join(" · ");
-        const fig = stock == null
+        const sub = [p.name ? p.label : null, p.price, p.reserves === false ? "alerts only" : null].filter(Boolean).join(" · ");
+        const fig = p.available == null
           ? `<span class="n" aria-hidden="true">&nbsp;</span><span class="u">not seen yet</span>`
-          : `<span class="n">${stock}</span><span class="u">${stock > 0 ? "in stock" : "sold out"}</span>`;
+          : stock != null
+            ? `<span class="n">${stock}</span><span class="u">${stock > 0 ? "in stock" : "sold out"}</span>`
+            : `<span class="n word">${p.available ? "in" : "out"}</span><span class="u">${p.available ? "in stock" : "sold out"}</span>`;
         const open = href
-          ? `<a id="open-${esc(p.slug)}" class="btn ${alerted ? "gold" : ""}" href="${esc(href)}" target="_blank" rel="noopener noreferrer">Open product</a>`
+          ? `<a id="open-${id}" class="btn ${alerted ? "gold" : ""}" href="${esc(href)}" target="_blank" rel="noopener noreferrer">Open product</a>`
           : "";
 
         let note = "";
         if (alerted) {
-          const letGo = `<button id="rearm-${esc(p.slug)}" type="button" class="btn" data-action="rearm" data-slug="${esc(p.slug)}" title="Release the hold and go back to watching" ${busy ? "disabled" : ""}>${busy ? "Letting go…" : "Let it go"}</button>`;
+          const letGo = `<button id="rearm-${id}" type="button" class="btn" data-action="rearm" data-url="${esc(p.url)}" title="Release the hold and go back to watching" ${busy ? "disabled" : ""}>${busy ? "Letting go…" : "Let it go"}</button>`;
           if (p.hold) {
             const mine = p.hold.cart === "yours";
             const left = p.hold.until != null ? formatCountdown(p.hold.until) : null;
@@ -1093,7 +1134,12 @@
                 ${mine ? "" : `<span class="why">The alert link moves it to you; open it from the notification on your phone.</span>`}
               </div>`;
           } else {
-            note = `
+            note = p.reserves === false ? `
+              <div class="note">
+                <span class="held">Back in stock</span>
+                <span class="acts2">${open}${letGo}</span>
+                <span class="why">This shop can't be reserved through, only watched. Open it and buy it before it sells out.</span>
+              </div>` : `
               <div class="note">
                 <span class="held">Back in stock, not held</span>
                 <span class="acts2">${open}${letGo}</span>
@@ -1104,16 +1150,16 @@
           note = `
             <div class="note">
               <span class="held">Handed to you</span>
-              <span class="acts2">${open}<button id="rearm-${esc(p.slug)}" type="button" class="btn" data-action="rearm" data-slug="${esc(p.slug)}" ${busy ? "disabled" : ""}>${busy ? "Re-arming…" : "Watch again"}</button></span>
+              <span class="acts2">${open}<button id="rearm-${id}" type="button" class="btn" data-action="rearm" data-url="${esc(p.url)}" ${busy ? "disabled" : ""}>${busy ? "Re-arming…" : "Watch again"}</button></span>
               <span class="why">stargazer watches again by itself once it sells out.</span>
             </div>`;
         }
 
         return `
-          <article class="entry ${alerted ? "hit" : ""}" aria-labelledby="pn-${esc(p.slug)}">
+          <article class="entry ${alerted ? "hit" : ""}" aria-labelledby="pn-${id}">
             <span class="no" aria-hidden="true">${number}</span>
             <div>
-              <h3 id="pn-${esc(p.slug)}">${esc(p.name || p.slug)}</h3>
+              <h3 id="pn-${id}">${esc(p.name || p.label)}</h3>
               ${sub ? `<p class="sub">${esc(sub)}</p>` : ""}
             </div>
             <p class="fig">${fig}</p>
@@ -1183,8 +1229,11 @@
           if (!opts.some(([v]) => v === current)) opts.unshift([current, field.key === "LANGUAGE" ? current : formatInterval(Number(current))]);
           control = `<span class="sel"><select id="${id}" data-field-key="${field.key}" aria-describedby="${helpId}">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === current ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></span>`;
         } else {
-          const input = `<input id="${id}" type="${field.secret ? "password" : "text"}" class="underline" data-field-key="${field.key}" value="${esc(val)}" placeholder="${esc(placeholder)}" autocomplete="${field.secret ? "new-password" : "off"}" spellcheck="false" aria-describedby="${helpId}" />`;
-          control = field.key === "PRODUCTS"
+          const input = field.multiline
+            ? `<textarea id="${id}" class="underline area" rows="${Math.min(8, Math.max(2, val.split("\n").length + 1))}" data-field-key="${field.key}" placeholder="${esc(placeholder)}" spellcheck="false" aria-describedby="${helpId}">${esc(val)}</textarea>`
+            : `<input id="${id}" type="${field.secret ? "password" : "text"}" class="underline" data-field-key="${field.key}" value="${esc(val)}" placeholder="${esc(placeholder)}" autocomplete="${field.secret ? "new-password" : "off"}" spellcheck="false" aria-describedby="${helpId}" />`;
+          const hasListing = (state.status.fields || []).some((f) => f.key === "SHOP_URL" && (f.value || state.drafts.get("SHOP_URL")));
+          control = field.key === "PRODUCTS" && hasListing
             ? `<span class="inline">${input}<button type="button" class="link" data-action="open-catalog" aria-expanded="${state.catalog.open}" aria-controls="picker">Pick from shop</button></span>`
             : input;
         }
@@ -1292,18 +1341,18 @@
         else if (error) body = `<p class="msg err" role="alert">Could not read the shop's listing: ${esc(error)}</p>`;
         else {
           const q = filter.trim().toLowerCase();
-          const visible = q ? items.filter((it) => `${it.name} ${it.slug}`.toLowerCase().includes(q)) : items;
+          const visible = q ? items.filter((it) => `${it.name} ${it.url}`.toLowerCase().includes(q)) : items;
           body = visible.length === 0
             ? `<p class="msg">${items.length === 0 ? "The shop URL lists no products." : "Nothing matches that filter."}</p>`
             : `<ul class="picker-list">${visible.map((it) => {
                 const img = safeUrl(it.imageUrl);
-                const inStock = typeof it.stock === "number" && it.stock > 0;
+                const inStock = it.stock == null || it.stock > 0;
                 return `
                   <li><label class="pick">
-                    <input type="checkbox" data-catalog-slug="${esc(it.slug)}" ${selected.has(it.slug) ? "checked" : ""} />
+                    <input type="checkbox" data-catalog-url="${esc(it.url)}" ${selected.has(it.url) ? "checked" : ""} />
                     ${img ? `<img src="${esc(img)}" alt="" loading="lazy" />` : `<span class="ph-img">${ICON.img}</span>`}
-                    <span><span class="nm">${esc(it.name)}</span><span class="meta">${esc(it.slug)} · ${esc(it.price)}</span></span>
-                    <span class="stk ${inStock ? "in" : ""}">${inStock ? `${it.stock} in stock` : "sold out"}</span>
+                    <span><span class="nm">${esc(it.name)}</span><span class="meta">${esc(it.url.split("/").pop())} · ${esc(it.price)}</span></span>
+                    <span class="stk ${inStock ? "in" : ""}">${inStock ? (it.stock == null ? "in stock" : `${it.stock} in stock`) : "sold out"}</span>
                   </label></li>`;
               }).join("")}</ul>`;
         }
@@ -1347,7 +1396,7 @@
           items.push(`
             <li class="ev ${level}">
               <time datetime="${new Date(ev.at).toISOString()}" title="${esc(formatRelative(ev.at))}">${esc(formatClock(ev.at))}</time>
-              ${ev.slug ? `<span class="slug">${esc(ev.slug)}</span>` : ""}${esc(ev.message)}
+              ${ev.product ? `<span class="slug">${esc(ev.product)}</span>` : ""}${esc(ev.message)}
             </li>`);
         }
         paint(el.panels.activity, `
@@ -1371,7 +1420,7 @@
         const productsField = (state.status?.fields || []).find((f) => f.key === "PRODUCTS");
         state.catalog = {
           open: true, loading: true, error: null, items: [], filter: "",
-          selected: new Set(parseSlugs(productsField ? draftValue(productsField) : "")),
+          selected: new Set(productUrls(productsField ? draftValue(productsField) : "")),
         };
         renderShop();
         $("catalog-search")?.focus();
@@ -1394,7 +1443,11 @@
       }
 
       function applyCatalog() {
-        state.drafts.set("PRODUCTS", Array.from(state.catalog.selected).join(", "));
+        // Keep products from other shops; replace the ones from this listing with the selection.
+        const fromListing = new Set(state.catalog.items.map((it) => it.url));
+        const productsField = (state.status?.fields || []).find((f) => f.key === "PRODUCTS");
+        const others = productUrls(productsField ? draftValue(productsField) : "").filter((u) => !fromListing.has(u));
+        state.drafts.set("PRODUCTS", [...new Set([...others, ...state.catalog.selected])].join("\n"));
         state.groupFeedback.delete("shop");
         state.catalog.open = false;
         renderShop();
@@ -1481,12 +1534,12 @@
         }
       }
 
-      async function rearmProduct(slug) {
-        if (state.busyResetSlugs.has(slug)) return;
-        state.busyResetSlugs.add(slug);
+      async function rearmProduct(url) {
+        if (state.busyReset.has(url)) return;
+        state.busyReset.add(url);
         renderLog();
         try {
-          const updated = await apiFetch(`/api/products/${encodeURIComponent(slug)}/reset`, { method: "POST" });
+          const updated = await apiFetch("/api/products/reset", { method: "POST", body: JSON.stringify({ url }) });
           if (updated) applyStatus(updated);
         } catch (err) {
           if (err instanceof AuthError) return;
@@ -1495,7 +1548,7 @@
             renderNotes();
           }
         } finally {
-          state.busyResetSlugs.delete(slug);
+          state.busyReset.delete(url);
           if (state.status) renderLog();
         }
       }
@@ -1586,7 +1639,7 @@
 
       el.panels.log.addEventListener("click", (e) => {
         const btn = e.target.closest("[data-action='rearm']");
-        if (btn && btn.dataset.slug) rearmProduct(btn.dataset.slug);
+        if (btn && btn.dataset.url) rearmProduct(btn.dataset.url);
       });
 
       // Live draft tracking without re-rendering on every keystroke.
@@ -1609,10 +1662,10 @@
           $("picker-body").replaceWith(tmp.querySelector("#picker-body"));
           return;
         }
-        const cb = e.target.closest("[data-catalog-slug]");
+        const cb = e.target.closest("[data-catalog-url]");
         if (cb) {
-          if (cb.checked) state.catalog.selected.add(cb.dataset.catalogSlug);
-          else state.catalog.selected.delete(cb.dataset.catalogSlug);
+          if (cb.checked) state.catalog.selected.add(cb.dataset.catalogUrl);
+          else state.catalog.selected.delete(cb.dataset.catalogUrl);
           $("catalog-count").textContent = `${state.catalog.selected.size} chosen`;
           return;
         }

@@ -7,7 +7,9 @@
 Restocks of scarce products sell out in minutes. stargazer already holds the item for you; the
 userscript removes the rest of the busywork between the alert and the payment.
 
-It is **optional**. Without it the alert link simply opens the product page.
+It is **optional**, and works with shops whose adapter takes reservations (today, `next-cart`; see
+[Shops and adapters](adapters.md)). Without it, or for other shops, the alert link simply opens the
+product page.
 
 ## What it does
 
@@ -40,8 +42,9 @@ It is **optional**. Without it the alert link simply opens the product page.
 3. Click **stargazer userscript**. Your manager shows the install page; accept it.
 4. Optionally fill in your shipping details on the same page and press **Save checkout details**.
 
-The script is generated for your deployment: it only runs on your shop's domain (`@match`) and may
-only talk to your Worker (`@connect`). Installing it requires a dashboard session.
+The script is generated for your deployment: it only runs on the domains of your watched shops that
+take reservations (`@match`) and may only talk to your Worker (`@connect`). Add such a shop later
+and reinstall it from the same link. Installing it requires a dashboard session.
 
 ## Shipping details
 

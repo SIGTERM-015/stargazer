@@ -191,8 +191,8 @@ const SCRIPT = String.raw`
 })();
 `;
 
-/** The userscript for one deployment: this Worker and the configured shop. */
-export function userscript(o: { worker: string; shop: string }): string {
+/** The userscript for one deployment: this Worker and the watched shops that take reservations. */
+export function userscript(o: { worker: string; shops: string[] }): string {
   const worker = new URL(o.worker);
   const header = [
     "// ==UserScript==",
@@ -200,7 +200,7 @@ export function userscript(o: { worker: string; shop: string }): string {
     `// @namespace    ${worker.origin}`,
     "// @version      1",
     "// @description  Opens stargazer alert links straight into a filled-in checkout: you solve the CAPTCHA and pay.",
-    `// @match        ${new URL(o.shop).origin}/*`,
+    ...o.shops.map((shop) => `// @match        ${new URL(shop).origin}/*`),
     "// @grant        GM_xmlhttpRequest",
     `// @connect      ${worker.hostname}`,
     "// @run-at       document-idle",

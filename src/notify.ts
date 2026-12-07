@@ -2,7 +2,7 @@
 
 import type { ChannelId } from "./api.ts";
 import type { Values } from "./config.ts";
-import type { Fetch } from "./shop.ts";
+import type { Fetch } from "./shops/index.ts";
 
 export interface Notification {
   kind: "restock" | "reserved" | "payment" | "problem" | "test";

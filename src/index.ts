@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import type { ChannelId, SettingsPatch, Status, TestResult } from "./api.ts";
+import type { AdapterInfo, ChannelId, SettingsPatch, Status, TestResult } from "./api.ts";
 import { type LoginResult, attemptLogin, createSerializer } from "./auth.ts";
 import { CHANNELS, type Resolved, type Values, applyPatch, resolve } from "./config.ts";
 import { messages } from "./messages.ts";
@@ -10,9 +10,11 @@ import {
   type Context,
   type Handoff,
   type State,
+  NotWatchedError,
+  cartOrigins,
   cookieState,
   handoff,
-  initialState,
+  upgrade,
   openAlert,
   orderPlaced,
   productStatuses,
@@ -22,7 +24,7 @@ import {
 } from "./monitor.ts";
 import { userscript } from "./userscript.ts";
 import { type EmailBinding, type Transport, sendOne } from "./notify.ts";
-import { type Fetch, fetchCatalog, shopFrom } from "./shop.ts";
+import { ADAPTERS, type Fetch, fetchPage, readCatalog } from "./shops/index.ts";
 import UI from "./ui.html";
 
 interface Env {
@@ -103,7 +105,7 @@ export class Stargazer extends DurableObject<Env> {
   private mutate<T>(fn: (ctx: Context | null, state: State) => Promise<{ state: State; value: T }>): Promise<T> {
     return this.serialize(async () => {
       const ctx = await this.context();
-      const prev = (await this.ctx.storage.get<State>("state")) ?? initialState();
+      const prev = upgrade(await this.ctx.storage.get("state"));
       const { state, value } = await fn(ctx, prev);
       await this.ctx.storage.put("state", state);
       return value;
@@ -115,7 +117,7 @@ export class Stargazer extends DurableObject<Env> {
     const now = Date.now();
     let next = now + (delayMs ?? (r.config?.intervalSeconds ?? 60) * 1000);
     // Start and end a pause on time rather than up to one interval late.
-    const pause = (await this.ctx.storage.get<State>("state"))?.pause;
+    const pause = upgrade(await this.ctx.storage.get("state")).pause;
     for (const edge of [pause?.from, pause?.until]) if (edge && edge > now) next = Math.min(next, edge);
     await this.ctx.storage.setAlarm(next);
   }
@@ -143,7 +145,7 @@ export class Stargazer extends DurableObject<Env> {
 
   async status(): Promise<Status> {
     const r = await this.resolved();
-    const state = (await this.ctx.storage.get<State>("state")) ?? initialState();
+    const state = upgrade(await this.ctx.storage.get("state"));
     const alarm = await this.ctx.storage.getAlarm();
     const config = r.config;
     return {
@@ -206,21 +208,29 @@ export class Stargazer extends DurableObject<Env> {
   catalog() {
     return outcome(async () => {
       const r = await this.resolved();
-      if (!r.values.SHOP_URL) throw new HttpError(400, "set the shop URL first");
+      const listing = r.config?.listingUrl ?? r.values.SHOP_URL;
+      if (!listing) throw new HttpError(400, "set the shop URL first");
+      let entries;
       try {
-        return await fetchCatalog(timedFetch, shopFrom(r.values.SHOP_URL));
+        entries = readCatalog(await fetchPage(timedFetch, listing));
       } catch (err) {
         throw new HttpError(502, (err as Error).message);
       }
+      if (!entries) throw new HttpError(422, "no adapter can list the products on this page; add product URLs by hand");
+      return entries;
     });
   }
 
-  rearm(slug: string): Promise<Outcome<Status>> {
+  rearm(url: string): Promise<Outcome<Status>> {
     return outcome(async () => {
       await this.mutate(async (ctx, prev) => {
         if (!ctx) throw new HttpError(400, "stargazer is not configured yet");
-        if (!ctx.config.products.includes(slug)) throw new HttpError(404, `not watching ${slug}`);
-        return { state: await rearm(ctx, prev, slug), value: undefined };
+        try {
+          return { state: await rearm(ctx, prev, url), value: undefined };
+        } catch (err) {
+          if (err instanceof NotWatchedError) throw new HttpError(404, err.message);
+          throw err;
+        }
       });
       return this.status();
     });
@@ -253,8 +263,8 @@ export class Stargazer extends DurableObject<Env> {
     return this.claim(async (ctx, prev) => ({ state: await orderPlaced(ctx, prev, claim, paymentUrl), value: null }));
   }
 
-  async shopOrigin(): Promise<string | null> {
-    return (await this.resolved()).config?.shop.origin ?? null;
+  async cartOrigins(): Promise<string[]> {
+    return cartOrigins((await this.resolved()).config, upgrade(await this.ctx.storage.get("state")));
   }
 
   pause(window: { from: number | null; until: number } | null): Promise<Outcome<Status>> {
@@ -427,6 +437,13 @@ async function api(request: Request, env: Env, stub: DurableObjectStub<Stargazer
       return json(await stub.status());
     case "GET /api/catalog":
       return json(unwrap(await stub.catalog()));
+    case "GET /api/adapters":
+      return json(ADAPTERS.map((a): AdapterInfo => ({ id: a.id, label: a.label, reserves: a.cart !== undefined })));
+    case "POST /api/products/reset": {
+      const { url } = await readJson<{ url?: unknown }>(request);
+      if (typeof url !== "string") throw new HttpError(400, "expected {url}");
+      return json(unwrap(await stub.rearm(url)));
+    }
     case "PUT /api/settings":
       return json(unwrap(await stub.updateSettings(await readJson<SettingsPatch>(request))));
     case "POST /api/check":
@@ -445,8 +462,6 @@ async function api(request: Request, env: Env, stub: DurableObjectStub<Stargazer
       return json(await stub.test(channel as ChannelId));
     }
   }
-  const rearmMatch = route.match(/^POST \/api\/products\/([^/]+)\/reset$/);
-  if (rearmMatch) return json(unwrap(await stub.rearm(decodeURIComponent(rearmMatch[1]))));
   throw new HttpError(404, "not found");
 }
 
@@ -470,9 +485,14 @@ async function userscriptRoute(request: Request, env: Env, stub: DurableObjectSt
   if (!env.ADMIN_PASSWORD || !(await hasSession(request, env.ADMIN_PASSWORD))) {
     throw new HttpError(401, "sign in to the dashboard first, then install the userscript from there");
   }
-  const shop = await stub.shopOrigin();
-  if (!shop) throw new HttpError(400, "set the shop URL first");
-  return new Response(userscript({ worker: new URL(request.url).origin, shop }), {
+  const shops = await stub.cartOrigins();
+  if (shops.length === 0) {
+    throw new HttpError(
+      400,
+      "none of the watched shops takes reservations, so there is nothing for the userscript to do",
+    );
+  }
+  return new Response(userscript({ worker: new URL(request.url).origin, shops }), {
     headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store" },
   });
 }

@@ -2,13 +2,16 @@
 // else the Worker variable/secret of the same name, else unset.
 
 import type { ChannelId, FieldInfo, GroupId } from "./api.ts";
-import { type Shop, shopFrom } from "./shop.ts";
+import { type StockRule, normalizeUrl, parseRules, splitProducts } from "./shops/index.ts";
 
 export type Language = "en" | "es";
 
 export interface Config {
-  shop: Shop;
+  // Product page URLs, from any shop. Plain slugs in PRODUCTS are resolved against SHOP_URL.
   products: string[];
+  // Listing page the dashboard's picker reads; null without SHOP_URL.
+  listingUrl: string | null;
+  rules: StockRule[];
   intervalSeconds: number;
   quantity: number;
   // The user's cart cookie (__Host-cart_id); null when not set.
@@ -70,6 +73,13 @@ const intIn = (min: number, max: number) => (value: string) => {
   if (!Number.isInteger(n) || n < min || n > max) throw new Error(`must be a whole number from ${min} to ${max}`);
 };
 const SLUG = /^[a-z0-9][a-z0-9._-]*$/i;
+const isHttps = (v: string) => {
+  try {
+    return new URL(v).protocol === "https:";
+  } catch {
+    return false;
+  }
+};
 const EMAIL = /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/;
 const list = (value: string) =>
   value
@@ -79,26 +89,35 @@ const list = (value: string) =>
 
 export const FIELDS: readonly FieldDef[] = [
   {
-    key: "SHOP_URL",
-    group: "shop",
-    label: "Shop URL",
-    help: "The shop's product listing page; product pages live under it.",
-    placeholder: "https://shop.example/en/shop",
-    validate: (v) => {
-      url(v);
-      if (new URL(v).protocol !== "https:") throw new Error("must be an https URL");
-    },
-  },
-  {
     key: "PRODUCTS",
     group: "shop",
     label: "Products",
-    help: "Product slugs to watch, separated by commas (the last part of each product URL).",
-    placeholder: "blue-nebula-tea, comet-dust-candle",
+    help: "Product page URLs to watch, from any shop, one per line or comma-separated. With a shop URL set, a bare slug means <shop URL>/<slug>.",
+    placeholder: "https://shop.example/en/shop/blue-nebula-tea",
+    multiline: true,
     validate: (v) => {
-      const bad = list(v).filter((s) => !SLUG.test(s));
-      if (bad.length) throw new Error(`not a product slug: ${bad.join(", ")}`);
+      const bad = splitProducts(v).filter((s) => !SLUG.test(s) && !isHttps(s));
+      if (bad.length) throw new Error(`not a product URL or slug: ${bad.join(", ")}`);
     },
+  },
+  {
+    key: "SHOP_URL",
+    group: "shop",
+    label: "Shop URL",
+    help: "Optional. A listing page: lets you pick products from it, and write them as bare slugs.",
+    placeholder: "https://shop.example/en/shop",
+    validate: (v) => {
+      if (!isHttps(v)) throw new Error("must be an https URL");
+    },
+  },
+  {
+    key: "STOCK_RULES",
+    group: "shop",
+    label: "Stock rules",
+    help: 'For shops no adapter knows: one line per shop saying which text on the product page means sold out (or in stock), e.g. shop.example: sold out when "Out of stock". These shops can be alerted on, not reserved.',
+    placeholder: 'shop.example: sold out when "Out of stock"',
+    multiline: true,
+    validate: (v) => void parseRules(v),
   },
   {
     key: "INTERVAL_SECONDS",
@@ -336,23 +355,31 @@ export function resolve(env: Record<string, unknown>, ui: Values, hasEmailBindin
   if ((values.EMAIL_TO || values.EMAIL_FROM) && !hasEmailBinding) {
     problems.push("Email needs the EMAIL send_email binding in wrangler.jsonc.");
   }
-  if (!values.SHOP_URL) problems.push("Set the shop URL.");
-  const products = list(values.PRODUCTS ?? "");
-  if (products.length === 0) problems.push("Pick at least one product to watch.");
+  const listingUrl = values.SHOP_URL ? normalizeUrl(values.SHOP_URL.split(/[?#]/)[0]) : null;
+  const products: string[] = [];
+  for (const entry of splitProducts(values.PRODUCTS ?? "")) {
+    if (isHttps(entry)) products.push(normalizeUrl(entry));
+    else if (listingUrl) products.push(normalizeUrl(`${listingUrl}/${encodeURIComponent(entry)}`));
+    else problems.push(`Products (PRODUCTS) "${entry}" is a slug; write the full product URL or set the shop URL.`);
+  }
+  if (products.length === 0 && !problems.some((p) => p.startsWith("Products"))) {
+    problems.push("Pick at least one product to watch.");
+  }
+  const rules = values.STOCK_RULES ? parseRules(values.STOCK_RULES) : [];
   if (channels.length === 0) problems.push("Configure at least one notification channel.");
 
-  const config: Config | null =
-    values.SHOP_URL && products.length
-      ? {
-          shop: shopFrom(values.SHOP_URL),
-          products: [...new Set(products)],
-          intervalSeconds: Number(values.INTERVAL_SECONDS ?? 60),
-          quantity: Number(values.QUANTITY ?? 1),
-          cookie: values.CART_COOKIE?.replace(/^__Host-cart_id=/, "").split(";")[0] || null,
-          language: values.LANGUAGE === "es" ? "es" : "en",
-          checkout: checkoutDetails(values),
-        }
-      : null;
+  const config: Config | null = products.length
+    ? {
+        products: [...new Set(products)],
+        listingUrl,
+        rules,
+        intervalSeconds: Number(values.INTERVAL_SECONDS ?? 60),
+        quantity: Number(values.QUANTITY ?? 1),
+        cookie: values.CART_COOKIE?.replace(/^__Host-cart_id=/, "").split(";")[0] || null,
+        language: values.LANGUAGE === "es" ? "es" : "en",
+        checkout: checkoutDetails(values),
+      }
+    : null;
   return { values, fields, config, channels, problems };
 }
 

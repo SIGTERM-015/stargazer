@@ -7,6 +7,10 @@ import { tick } from "../src/monitor.ts";
 
 export const SHOP_URL = "https://shop.example/es/shop";
 export const SLUG = "comet-dust-candle";
+export const PRODUCT_URL = `${SHOP_URL}/${SLUG}`;
+// A shop no adapter knows, watched through a stock rule.
+export const OTHER_URL = "https://other.example/p/moon-lamp";
+export const OTHER_RULE = 'other.example: sold out when "Notify me when available"';
 export const PRODUCT_ID = "7801c0a9-69ae-4084-8838-59dd33f60fa0";
 export const ACTION = "401d671898c6ef2c8229e0ca74dead6b1bf253344b";
 export const USER_COOKIE = "d768ca52-8818-4e0c-90df-bbdd71dd67e4.sig";
@@ -26,6 +30,7 @@ export class World {
   validCookies = new Set([USER_COOKIE]);
   carts = new Map<string, Map<string, Line>>();
   pageStatus = 200;
+  otherAvailable = false;
   rejectReservations = false;
   acknowledged = false;
   receiptExpired = false;
@@ -47,9 +52,12 @@ export class World {
     return this.sent.filter((s) => s.service === service).map((s) => String(s.body.title));
   }
 
+  requests: { host: string; cookie: string | null }[] = [];
+
   fetch = async (input: string, init?: RequestInit): Promise<Response> => {
     const url = new URL(input);
     const headers = new Headers(init?.headers);
+    this.requests.push({ host: url.host, cookie: headers.get("Cookie") });
     const body = init?.body;
     const record = (service: string, parsed: Record<string, unknown>) => {
       if (this.failing.has(service)) return new Response("boom", { status: 500 });
@@ -97,6 +105,13 @@ export class World {
         return record("webhook", JSON.parse(String(body))) ?? new Response(null, { status: 204 });
       case "shop.example":
         return this.shop(url, init);
+      case "other.example":
+        return new Response(
+          `<html><head><title>Moon Lamp | Other</title><meta property="og:image" content="/img/moon.jpg"></head>` +
+            `<body><h1>Moon Lamp</h1><script>var t = "Notify me when available";</script>` +
+            (this.otherAvailable ? `<button>Add to bag</button>` : `<button>Notify me when available</button>`) +
+            `</body></html>`,
+        );
     }
     throw new Error(`unexpected fetch ${url}`);
   };

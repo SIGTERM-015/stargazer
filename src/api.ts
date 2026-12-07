@@ -5,10 +5,11 @@
 //   POST /api/logout                                    -> 204
 //   GET  /api/status                                    -> Status
 //   GET  /api/catalog                                   -> CatalogItem[]  (products listed on SHOP_URL)
+//   GET  /api/adapters                                  -> AdapterInfo[]  (supported shop platforms)
 //   PUT  /api/settings          SettingsPatch           -> Status
 //   POST /api/check                                     -> Status         (runs a check now)
 //   POST /api/test              { channel: ChannelId }  -> TestResult     (sends a test notification)
-//   POST /api/products/:slug/reset                      -> Status         (back to "watching")
+//   POST /api/products/reset    { url }                 -> Status         (back to "watching")
 //   PUT  /api/pause             { from, until }         -> Status         (pause observing; from null = now)
 //   DELETE /api/pause                                   -> Status         (resume now)
 //   GET  /go/:token             alert link: marks the alert handled, frees a stargazer-cart hold,
@@ -51,12 +52,15 @@ export interface Hold {
 }
 
 export interface ProductStatus {
-  slug: string;
-  url: string;
+  url: string; // product page; also the product's id
+  label: string; // "shop.example · comet-dust-candle", for when the name is not known yet
+  adapter: string | null; // id of the adapter that read it; null until first seen
+  reserves: boolean | null; // whether stargazer can hold it in a cart; null until first seen
   name: string | null; // null until first seen
   imageUrl: string | null;
   price: string | null;
-  stock: number | null;
+  available: boolean | null;
+  stock: number | null; // null when unknown, or when the shop only says available / sold out
   checkedAt: number | null;
   watch: "watching" | "alerted" | "handedOff";
   alertedAt: number | null;
@@ -66,7 +70,7 @@ export interface ProductStatus {
 export interface LogEvent {
   at: number;
   level: "info" | "alert" | "error";
-  slug: string | null;
+  product: string | null; // label of the product it is about
   message: string;
 }
 
@@ -93,11 +97,17 @@ export interface Status {
 }
 
 export interface CatalogItem {
-  slug: string;
+  url: string;
   name: string;
   price: string;
-  stock: number;
+  stock: number | null;
   imageUrl: string | null;
+}
+
+export interface AdapterInfo {
+  id: string;
+  label: string;
+  reserves: boolean;
 }
 
 // key -> string: store this value in the dashboard ("" stores an explicit empty value).
