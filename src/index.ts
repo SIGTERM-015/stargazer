@@ -5,6 +5,8 @@ import { CHANNELS, type Resolved, type Values, applyPatch, resolve } from "./con
 import { messages } from "./messages.ts";
 import {
   ClaimError,
+  PauseError,
+  setPause,
   type Context,
   type Handoff,
   type State,
@@ -110,8 +112,12 @@ export class Stargazer extends DurableObject<Env> {
 
   private async schedule(delayMs?: number): Promise<void> {
     const r = await this.resolved();
-    const interval = (r.config?.intervalSeconds ?? 60) * 1000;
-    await this.ctx.storage.setAlarm(Date.now() + (delayMs ?? interval));
+    const now = Date.now();
+    let next = now + (delayMs ?? (r.config?.intervalSeconds ?? 60) * 1000);
+    // Start and end a pause on time rather than up to one interval late.
+    const pause = (await this.ctx.storage.get<State>("state"))?.pause;
+    for (const edge of [pause?.from, pause?.until]) if (edge && edge > now) next = Math.min(next, edge);
+    await this.ctx.storage.setAlarm(next);
   }
 
   async alarm(): Promise<void> {
@@ -142,6 +148,8 @@ export class Stargazer extends DurableObject<Env> {
     const config = r.config;
     return {
       now: Date.now(),
+      pause:
+        state.pause && state.pause.until > Date.now() ? { from: state.pause.from, until: state.pause.until } : null,
       problems: r.problems,
       intervalSeconds: r.config?.intervalSeconds ?? 60,
       lastCheckAt: state.lastCheckAt,
@@ -247,6 +255,22 @@ export class Stargazer extends DurableObject<Env> {
 
   async shopOrigin(): Promise<string | null> {
     return (await this.resolved()).config?.shop.origin ?? null;
+  }
+
+  pause(window: { from: number | null; until: number } | null): Promise<Outcome<Status>> {
+    return outcome(async () => {
+      await this.mutate(async (ctx, prev) => {
+        if (!ctx) throw new HttpError(400, "stargazer is not configured yet");
+        try {
+          return { state: await setPause(ctx, prev, window), value: undefined };
+        } catch (err) {
+          if (err instanceof PauseError) throw new HttpError(400, err.message);
+          throw err;
+        }
+      });
+      await this.schedule();
+      return this.status();
+    });
   }
 
   async openAlert(token: string): Promise<string | null> {
@@ -407,6 +431,15 @@ async function api(request: Request, env: Env, stub: DurableObjectStub<Stargazer
       return json(unwrap(await stub.updateSettings(await readJson<SettingsPatch>(request))));
     case "POST /api/check":
       return json(await stub.checkNow());
+    case "PUT /api/pause": {
+      const { from, until } = await readJson<{ from?: unknown; until?: unknown }>(request);
+      if (typeof until !== "number" || (from != null && typeof from !== "number")) {
+        throw new HttpError(400, "expected {from: number | null, until: number} in epoch ms");
+      }
+      return json(unwrap(await stub.pause({ from: (from as number | null | undefined) ?? null, until })));
+    }
+    case "DELETE /api/pause":
+      return json(unwrap(await stub.pause(null)));
     case "POST /api/test": {
       const { channel } = await readJson<{ channel?: ChannelId }>(request);
       return json(await stub.test(channel as ChannelId));

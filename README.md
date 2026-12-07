@@ -46,6 +46,7 @@ it fits in the allowance of the Workers Paid plan.
 | **A dashboard with character** | An observing notebook at the Worker's URL: live stock, holds with countdowns, a product picker fed by the shop's catalog, per-channel tests, activity log. Light and dark, works on a phone. |
 | **Fast** | Checks run on a Durable Object alarm, every 15 s to 5 min. |
 | **Self-healing** | Finds the shop's add-to-cart action again after a redeploy, warns when your cart cookie expires, tells you when the shop has been unreachable for 15 minutes. |
+| **Pause when you can't act** | Pause observing for a few hours or between two dates (a night, a holiday). Running alerts stop ringing, and anything still in stock is reported when the pause ends. |
 | **Configurable from anywhere** | Every setting can be a Worker variable or be set from the dashboard; the dashboard wins. |
 | **English or Spanish** | Notifications in either language. |
 
@@ -171,6 +172,9 @@ flowchart LR
   one-hour claim for the userscript in the URL fragment.
 - **The dashboard session** is an HMAC-signed, HttpOnly, SameSite=Strict cookie keyed by
   `ADMIN_PASSWORD`. Failed logins are rate limited per client.
+- **Pausing** (`PUT /api/pause`) skips checks entirely, so nothing is reserved or alerted. When a
+  pause begins, running alerts are cancelled and stargazer's own holds released; the alarm fires
+  exactly at the pause's start and end.
 - **Every outside call** (shop, notification services) has a timeout, and the alert is persisted
   before it is sent, so a crash never sends it twice.
 

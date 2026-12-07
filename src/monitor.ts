@@ -1,6 +1,6 @@
 // The watch loop: pure state in, state out, with all I/O behind `Context`.
 
-import type { ChannelId, CookieState, LogEvent, ProductStatus } from "./api.ts";
+import type { ChannelId, CookieState, LogEvent, Pause, ProductStatus } from "./api.ts";
 import type { Config, Values } from "./config.ts";
 import { messages } from "./messages.ts";
 import { type Notification, type Transport, broadcast, cancelPushover, pushoverAcknowledged } from "./notify.ts";
@@ -85,6 +85,8 @@ export interface State {
   outageNotified: boolean;
   cookieCheck: { cookie: string; valid: boolean; at: number } | null;
   claims: Record<string, Claim>;
+  // `begun` is set once the running alerts were stopped for this pause.
+  pause?: (Pause & { begun: boolean }) | null;
   events: LogEvent[];
 }
 
@@ -166,8 +168,64 @@ async function adopt(ctx: Context, prev: State): Promise<State> {
   return state;
 }
 
+export const MAX_PAUSE_MS = 366 * 24 * 60 * 60_000;
+
+/**
+ * Pauses observing from `from` (now when null) until `until`; null clears the pause. Validates
+ * the window and, when it starts now, stops the running alerts right away.
+ */
+export async function setPause(
+  ctx: Context,
+  prev: State,
+  window: { from: number | null; until: number } | null,
+): Promise<State> {
+  const state = await adopt(ctx, prev);
+  if (!window) {
+    if (state.pause) log(state, ctx, "info", null, state.pause.begun ? "Observation resumed" : "Pause cancelled");
+    state.pause = null;
+    return state;
+  }
+  const now = ctx.now();
+  const from = Math.max(window.from ?? now, now);
+  if (!Number.isFinite(window.until) || window.until <= from)
+    throw new PauseError("the pause must end after it starts");
+  if (window.until - now > MAX_PAUSE_MS) throw new PauseError("pauses can last up to a year");
+  state.pause = { from, until: window.until, begun: false };
+  if (from > now) log(state, ctx, "info", null, "Pause scheduled");
+  await applyPause(ctx, state);
+  return state;
+}
+
+export class PauseError extends Error {}
+
+/** True while paused. Starts a due pause (stopping running alerts) and clears a finished one. */
+async function applyPause(ctx: Context, state: State): Promise<boolean> {
+  const pause = state.pause;
+  if (!pause) return false;
+  const now = ctx.now();
+  if (pause.until <= now) {
+    state.pause = null;
+    log(state, ctx, "info", null, "Observation resumed");
+    return false;
+  }
+  if (pause.from > now) return false;
+  if (!pause.begun) {
+    // Nobody is watching the phone: stop the alarms and free stargazer's own holds. Stopped
+    // products go back to watching, so a product still in stock is reported when the pause ends.
+    for (const [slug, ps] of Object.entries(state.products)) {
+      if (ps.watch.kind !== "alerted") continue;
+      await handOff(ctx, state, slug, ps.watch, true);
+      ps.watch = { kind: "watching" };
+    }
+    state.pause = { ...pause, begun: true };
+    log(state, ctx, "info", null, "Observation paused");
+  }
+  return true;
+}
+
 export async function tick(ctx: Context, prev: State): Promise<State> {
   const state = await adopt(ctx, prev);
+  if (await applyPause(ctx, state)) return state;
   const errors: string[] = [];
   try {
     await checkCookie(ctx, state);

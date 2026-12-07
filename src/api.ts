@@ -9,6 +9,8 @@
 //   POST /api/check                                     -> Status         (runs a check now)
 //   POST /api/test              { channel: ChannelId }  -> TestResult     (sends a test notification)
 //   POST /api/products/:slug/reset                      -> Status         (back to "watching")
+//   PUT  /api/pause             { from, until }         -> Status         (pause observing; from null = now)
+//   DELETE /api/pause                                   -> Status         (resume now)
 //   GET  /go/:token             alert link: marks the alert handled, frees a stargazer-cart hold,
 //                               redirects to the product page (with #stargazer=<claim> for the userscript)
 //   GET  /stargazer.user.js     the optional checkout userscript, bound to this Worker and SHOP_URL
@@ -68,8 +70,15 @@ export interface LogEvent {
   message: string;
 }
 
+// No checks, reservations or alerts between `from` and `until` (epoch ms).
+export interface Pause {
+  from: number;
+  until: number;
+}
+
 export interface Status {
   now: number;
+  pause: Pause | null; // set while paused or when a pause is scheduled
   // Problems that keep stargazer from running correctly (missing SHOP_URL, no channel, bad value…).
   problems: string[];
   intervalSeconds: number;
