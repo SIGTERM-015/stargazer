@@ -1,37 +1,37 @@
-// The watch loop: pure state in, state out, with all I/O behind `Context`.
+// The watch loop: pure state in, state out, with all I/O behind `Context`. Shop specifics live in
+// the adapters (src/shops); this file only knows that a product is available or not, and that
+// some adapters can also hold it in a cart.
 
 import type { ChannelId, CookieState, LogEvent, Pause, ProductStatus } from "./api.ts";
 import type { Config, Values } from "./config.ts";
 import { messages } from "./messages.ts";
 import { type Notification, type Transport, broadcast, cancelPushover, pushoverAcknowledged } from "./notify.ts";
 import {
-  type CartWrite,
-  type Product,
-  NIL_PRODUCT_ID,
-  UnknownActionError,
-  discoverCartAction,
-  checkoutUrl,
-  expiresAtMs,
-  fetchProduct,
-  productUrl,
-  writeCartLine,
-} from "./shop.ts";
+  type Adapter,
+  type CartAdapter,
+  type CartItem,
+  type Listing,
+  type Memo,
+  adapterById,
+  fetchPage,
+  readPage,
+} from "./shops/index.ts";
 
-// Where a reservation lives: the user's own cart (their __Host-cart_id), or a cart stargazer
-// opened because the user's cookie is missing or expired.
+// Where a reservation lives: the user's own cart (their cart cookie), or a cart stargazer opened
+// because the user's cookie is missing, expired, or belongs to another shop.
 export type Cart = { kind: "user" } | { kind: "own"; cookie: string };
 
 export interface Hold {
-  productId: string;
+  itemId: string;
   quantity: number;
   cart: Cart;
   until: number | null;
 }
 
 export type Watch =
-  // Out of stock, or never seen in stock: reserve and alert on restock.
+  // Not available, or never seen available: alert (and reserve, when possible) once it is.
   | { kind: "watching" }
-  // Restock alert raised. The hold is kept alive (or retried) until the user takes over: they open
+  // Restock alert raised. A hold is kept alive (or retried) until the user takes over: they open
   // the alert link, acknowledge the Pushover emergency, or HOLD_MAX_MS passes.
   | {
       kind: "alerted";
@@ -46,24 +46,22 @@ export type Watch =
   | { kind: "handedOff" };
 
 export interface Seen {
-  id: string;
-  name: string;
-  priceCents: number;
-  currency: string;
+  adapter: string;
+  name: string | null;
   price: string | null;
-  imagePath: string | null;
   imageUrl: string | null;
-  stock: number;
-  maxPerOrder: number | null;
+  available: boolean;
+  stock: number | null;
+  cartItem: CartItem | null;
   checkedAt: number;
 }
 
 // Handed to the checkout userscript through the alert link (#stargazer=<id>): lets the browser
 // that opened the link take over the reservation, fill the checkout form and report the order.
 export interface Claim {
-  slug: string;
-  // Where the reservation was when the link was opened; "user" holds may be released on request
-  // so another browser (another cart) can take them.
+  url: string;
+  // Whether the reservation was in the user's cart when the link was opened; such holds may be
+  // released on request so another browser (another cart) can take them.
   heldInYourCart: boolean;
   expiresAt: number;
 }
@@ -74,19 +72,19 @@ export interface ProductState {
 }
 
 export interface State {
-  // Origin of the shop the rest of the state belongs to; a new SHOP_URL starts from scratch.
-  shop: string | null;
-  shopListingUrl?: string | null;
-  actionId: string | null;
+  version: 2;
+  // Keyed by product page URL.
   products: Record<string, ProductState>;
+  // What adapters learned about each shop (keyed by origin), e.g. a cart action id.
+  memos: Record<string, Memo>;
   lastCheckAt: number | null;
   lastError: string | null;
   failingSince: number | null;
   outageNotified: boolean;
-  cookieCheck: { cookie: string; valid: boolean; at: number } | null;
+  cookieCheck: { cookie: string; origin: string; valid: boolean; at: number } | null;
   claims: Record<string, Claim>;
   // `begun` is set once the running alerts were stopped for this pause.
-  pause?: (Pause & { begun: boolean }) | null;
+  pause: (Pause & { begun: boolean }) | null;
   events: LogEvent[];
 }
 
@@ -104,16 +102,16 @@ export interface Context {
 }
 
 export const initialState = (): State => ({
-  shop: null,
-  shopListingUrl: null,
-  actionId: null,
+  version: 2,
   products: {},
+  memos: {},
   lastCheckAt: null,
   lastError: null,
   failingSince: null,
   outageNotified: false,
   cookieCheck: null,
   claims: {},
+  pause: null,
   events: [],
 });
 
@@ -122,53 +120,89 @@ const RENEW_BEFORE_EXPIRY_MS = 3 * 60_000;
 export const HOLD_MAX_MS = 3 * 60 * 60_000;
 const COOKIE_CHECK_EVERY_MS = 24 * 60 * 60_000;
 export const CLAIM_TTL_MS = 60 * 60_000;
+export const MAX_PAUSE_MS = 366 * 24 * 60 * 60_000;
 const MAX_EVENTS = 100;
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+const originOf = (url: string) => new URL(url).origin;
 
-function log(state: State, ctx: Pick<Context, "now">, level: LogEvent["level"], slug: string | null, message: string) {
-  state.events.unshift({ at: ctx.now(), level, slug, message });
+/** Short, readable name for a product URL: "shop.example · comet-dust-candle". */
+export function productLabel(url: string): string {
+  const u = new URL(url);
+  const last = decodeURIComponent(u.pathname.replace(/\/+$/, "").split("/").pop() || u.hostname);
+  return `${u.hostname.replace(/^www\./, "")} · ${last}`;
+}
+
+const nameOf = (url: string, seen: Seen | null) => seen?.name ?? productLabel(url);
+
+function log(state: State, ctx: Pick<Context, "now">, level: LogEvent["level"], url: string | null, message: string) {
+  state.events.unshift({ at: ctx.now(), level, product: url ? productLabel(url) : null, message });
   state.events.length = Math.min(state.events.length, MAX_EVENTS);
 }
 
-/** Aligns the state with the current configuration: new shop, added and removed products. */
-async function adopt(ctx: Context, prev: State): Promise<State> {
-  const state: State = structuredClone(prev);
-  const shopChanged = state.shop !== ctx.config.shop.origin;
-  const kept = new Set(ctx.config.products);
-  const droppedEntries = Object.entries(state.products).filter(([slug]) => shopChanged || !kept.has(slug));
-  if (droppedEntries.length > 0 && state.shop) {
-    const releaseShop = shopChanged
-      ? { origin: state.shop, listingUrl: state.shopListingUrl ?? `${state.shop}/shop` }
-      : ctx.config.shop;
-    const releaseCtx: Context = shopChanged ? { ...ctx, config: { ...ctx.config, shop: releaseShop } } : ctx;
-    for (const [slug, ps] of droppedEntries) {
-      if (ps.watch.kind === "alerted") {
-        if (ps.watch.hold) await freeOwnHold(releaseCtx, state, slug, ps.watch.hold);
-        if (ps.watch.receipt) await cancelEmergency(ctx, state, slug, ps.watch.receipt);
+// --- state upgrades ---------------------------------------------------------------------------
+
+// State written before shop adapters: one shop (`shop`, `shopListingUrl`), products keyed by slug.
+interface StateV1 {
+  shop?: string | null;
+  shopListingUrl?: string | null;
+  actionId?: string | null;
+  products?: Record<string, { watch: Watch & { hold?: { productId?: string } | null } }>;
+  events?: (LogEvent & { slug?: string | null })[];
+  pause?: State["pause"];
+  [key: string]: unknown;
+}
+
+/** Brings stored state of any earlier version up to date, keeping holds and alerts. */
+export function upgrade(stored: unknown): State {
+  if (!stored) return initialState();
+  if ((stored as State).version === 2) return stored as State;
+  const old = stored as StateV1;
+  const state = initialState();
+  if (old.shop && old.shopListingUrl) {
+    for (const [slug, ps] of Object.entries(old.products ?? {})) {
+      const watch = structuredClone(ps.watch) as Watch;
+      if (watch.kind === "alerted" && watch.hold) {
+        const hold = watch.hold as Hold & { productId?: string };
+        watch.hold = {
+          itemId: hold.itemId ?? hold.productId ?? "",
+          quantity: hold.quantity,
+          cart: hold.cart,
+          until: hold.until,
+        };
       }
+      state.products[`${old.shopListingUrl}/${encodeURIComponent(slug)}`] = { watch, seen: null };
     }
+    if (old.actionId) state.memos[old.shop] = { actionId: old.actionId };
   }
-  if (shopChanged) {
-    Object.assign(state, {
-      ...initialState(),
-      events: state.events,
-      shop: ctx.config.shop.origin,
-      shopListingUrl: ctx.config.shop.listingUrl,
-    });
-  } else {
-    state.shopListingUrl = ctx.config.shop.listingUrl;
+  state.events = (old.events ?? []).map(({ slug, ...e }) => ({ ...e, product: e.product ?? slug ?? null }));
+  state.pause = old.pause ?? null;
+  return state;
+}
+
+// --- configuration changes --------------------------------------------------------------------
+
+/** Aligns the state with the configured products: releases holds of removed ones, adds new ones. */
+async function adopt(ctx: Context, prev: State): Promise<State> {
+  const state: State = upgrade(structuredClone(prev));
+  const kept = new Set(ctx.config.products);
+  for (const [url, ps] of Object.entries(state.products)) {
+    if (kept.has(url) || ps.watch.kind !== "alerted") continue;
+    if (ps.watch.hold) await freeOwnHold(ctx, state, url, ps.watch.hold);
+    if (ps.watch.receipt) await cancelEmergency(ctx, state, url, ps.watch.receipt);
   }
   state.products = Object.fromEntries(
-    ctx.config.products.map((slug) => [slug, state.products[slug] ?? { watch: { kind: "watching" }, seen: null }]),
+    ctx.config.products.map((url) => [url, state.products[url] ?? { watch: { kind: "watching" }, seen: null }]),
   );
   state.claims = Object.fromEntries(
-    Object.entries(state.claims ?? {}).filter(([, c]) => c.expiresAt > ctx.now() && c.slug in state.products),
+    Object.entries(state.claims).filter(([, c]) => c.expiresAt > ctx.now() && c.url in state.products),
   );
   return state;
 }
 
-export const MAX_PAUSE_MS = 366 * 24 * 60 * 60_000;
+// --- pausing ----------------------------------------------------------------------------------
+
+export class PauseError extends Error {}
 
 /**
  * Pauses observing from `from` (now when null) until `until`; null clears the pause. Validates
@@ -187,16 +221,15 @@ export async function setPause(
   }
   const now = ctx.now();
   const from = Math.max(window.from ?? now, now);
-  if (!Number.isFinite(window.until) || window.until <= from)
+  if (!Number.isFinite(window.until) || window.until <= from) {
     throw new PauseError("the pause must end after it starts");
+  }
   if (window.until - now > MAX_PAUSE_MS) throw new PauseError("pauses can last up to a year");
   state.pause = { from, until: window.until, begun: false };
   if (from > now) log(state, ctx, "info", null, "Pause scheduled");
   await applyPause(ctx, state);
   return state;
 }
-
-export class PauseError extends Error {}
 
 /** True while paused. Starts a due pause (stopping running alerts) and clears a finished one. */
 async function applyPause(ctx: Context, state: State): Promise<boolean> {
@@ -211,10 +244,10 @@ async function applyPause(ctx: Context, state: State): Promise<boolean> {
   if (pause.from > now) return false;
   if (!pause.begun) {
     // Nobody is watching the phone: stop the alarms and free stargazer's own holds. Stopped
-    // products go back to watching, so a product still in stock is reported when the pause ends.
-    for (const [slug, ps] of Object.entries(state.products)) {
+    // products go back to watching, so a product still available is reported when the pause ends.
+    for (const [url, ps] of Object.entries(state.products)) {
       if (ps.watch.kind !== "alerted") continue;
-      await handOff(ctx, state, slug, ps.watch, true);
+      await handOff(ctx, state, url, ps.watch, true);
       ps.watch = { kind: "watching" };
     }
     state.pause = { ...pause, begun: true };
@@ -223,46 +256,55 @@ async function applyPause(ctx: Context, state: State): Promise<boolean> {
   return true;
 }
 
+// --- the check --------------------------------------------------------------------------------
+
+interface Look {
+  url: string;
+  adapter: Adapter;
+  listing: Listing;
+}
+
 export async function tick(ctx: Context, prev: State): Promise<State> {
   const state = await adopt(ctx, prev);
   if (await applyPause(ctx, state)) return state;
   const errors: string[] = [];
-  try {
-    await checkCookie(ctx, state);
-  } catch (err) {
-    errors.push(`cart cookie check: ${errorText(err)}`);
-  }
-  for (const slug of ctx.config.products) {
+  for (const url of ctx.config.products) {
     try {
-      const product = await fetchProduct(ctx.transport.fetch, ctx.config.shop, slug);
-      const ps = state.products[slug];
-      if (ps.seen && ps.seen.stock !== product.stock) {
-        log(state, ctx, "info", slug, `Stock ${ps.seen.stock} → ${product.stock}`);
+      const page = await fetchPage(ctx.transport.fetch, url);
+      const { adapter, listing } = readPage(page, ctx.config.rules);
+      const look: Look = { url, adapter, listing };
+      const ps = state.products[url];
+      if (ps.seen && (ps.seen.available !== listing.available || ps.seen.stock !== listing.stock)) {
+        log(state, ctx, "info", url, `${describe(ps.seen)} → ${describe(listing)}`);
       }
       ps.seen = {
-        id: product.id,
-        name: product.name,
-        priceCents: product.priceCents,
-        currency: product.currency,
-        price: product.price,
-        imagePath: product.imagePath,
-        imageUrl: product.imageUrl,
-        stock: product.stock,
-        maxPerOrder: product.maxPerOrder,
+        adapter: adapter.id,
+        name: listing.name,
+        price: listing.price,
+        imageUrl: listing.imageUrl,
+        available: listing.available,
+        stock: listing.stock,
+        cartItem: listing.cartItem,
         checkedAt: ctx.now(),
       };
-      const outcome = await step(ctx, state, product, ps.watch);
+      const outcome = await step(ctx, state, look, ps.watch);
       ps.watch = outcome.watch;
       if (ps.watch.kind === "alerted" && !ps.watch.delivered) {
         // Persist the alerted state (with delivered: false) BEFORE sending the notification so a
         // crash or reset during delivery never causes a duplicate reservation/alert.
         await ctx.persist?.(state);
-        ps.watch = await deliverRestock(ctx, state, product, ps.watch, outcome.failure);
+        ps.watch = await deliverRestock(ctx, state, look, ps.watch, outcome.failure);
       }
     } catch (err) {
-      errors.push(`${slug}: ${errorText(err)}`);
+      errors.push(`${productLabel(url)}: ${errorText(err)}`);
     }
     await ctx.persist?.(state);
+  }
+  // After the looks: they tell which shop takes reservations, and so where the cookie belongs.
+  try {
+    await checkCookie(ctx, state);
+  } catch (err) {
+    errors.push(`cart cookie check: ${errorText(err)}`);
   }
   state.lastCheckAt = ctx.now();
   if (errors.length === 0) {
@@ -283,17 +325,21 @@ export async function tick(ctx: Context, prev: State): Promise<State> {
   return state;
 }
 
+const describe = (l: { available: boolean; stock: number | null }) =>
+  l.stock !== null ? `${l.stock} in stock` : l.available ? "available" : "sold out";
+
 async function step(
   ctx: Context,
   state: State,
-  product: Product,
+  look: Look,
   watch: Watch,
 ): Promise<{ watch: Watch; failure: string | null }> {
+  const { url, listing } = look;
   switch (watch.kind) {
     case "watching": {
-      if (product.stock === 0) return { watch, failure: null };
+      if (!listing.available) return { watch, failure: null };
       if (ctx.channels.length === 0) return { watch, failure: null };
-      const { hold, failure } = await reserve(ctx, state, product, null);
+      const { hold, failure } = canHold(look) ? await reserve(ctx, state, look, null) : { hold: null, failure: null };
       const alert: Watch = {
         kind: "alerted",
         at: ctx.now(),
@@ -302,51 +348,52 @@ async function step(
         receipt: null,
         hold,
       };
-      log(state, ctx, "alert", product.slug, holdSummary(product, hold, failure));
+      log(state, ctx, "alert", url, holdSummary(look, hold, failure));
       return { watch: alert, failure };
     }
     case "alerted": {
       if (ctx.now() - watch.at >= HOLD_MAX_MS) {
-        log(state, ctx, "info", product.slug, "No reaction to the alert for 3 hours; stopped holding it");
-        return { watch: await handOff(ctx, state, product.slug, watch, true), failure: null };
+        log(state, ctx, "info", url, "No reaction to the alert for 3 hours; stopped holding it");
+        return { watch: await handOff(ctx, state, url, watch, true), failure: null };
       }
-      const receipt = await checkReceipt(ctx, state, product.slug, watch);
+      const receipt = await checkReceipt(ctx, state, url, watch);
       if (receipt.status === "acknowledged") {
-        log(state, ctx, "info", product.slug, "Alert acknowledged; the product is yours to buy");
-        return { watch: await handOff(ctx, state, product.slug, receipt.watch, false), failure: null };
+        log(state, ctx, "info", url, "Alert acknowledged; the product is yours to buy");
+        return { watch: await handOff(ctx, state, url, receipt.watch, false), failure: null };
       }
       if (receipt.status === "expired") {
-        log(state, ctx, "info", product.slug, "Alert expired unanswered; stopped holding it");
-        return { watch: await handOff(ctx, state, product.slug, receipt.watch, false), failure: null };
+        log(state, ctx, "info", url, "Alert expired unanswered; stopped holding it");
+        return { watch: await handOff(ctx, state, url, receipt.watch, false), failure: null };
       }
       const current = receipt.watch;
-      if (!current.hold && product.stock === 0) {
-        log(state, ctx, "info", product.slug, "Sold out again before it could be reserved");
-        if (current.receipt) await cancelEmergency(ctx, state, product.slug, current.receipt);
+      if (!current.hold && !listing.available) {
+        log(state, ctx, "info", url, canHold(look) ? "Sold out again before it could be reserved" : "Sold out again");
+        if (current.receipt) await cancelEmergency(ctx, state, url, current.receipt);
         return { watch: { kind: "watching" }, failure: null };
       }
+      if (!canHold(look)) return { watch: current, failure: null };
       const renewThresholdMs = ctx.config.intervalSeconds * 1000 + RENEW_BEFORE_EXPIRY_MS;
       const due = current.hold
         ? current.hold.until !== null && current.hold.until - ctx.now() <= renewThresholdMs
-        : product.stock > 0;
+        : listing.available;
       if (!due) return { watch: current, failure: null };
-      const { hold, failure } = await reserve(ctx, state, product, current.hold);
-      if (current.hold && !hold) log(state, ctx, "error", product.slug, `Could not renew the hold: ${failure}`);
+      const { hold, failure } = await reserve(ctx, state, look, current.hold);
+      if (current.hold && !hold) log(state, ctx, "error", url, `Could not renew the hold: ${failure}`);
       if (!current.hold && hold) {
-        log(state, ctx, "alert", product.slug, holdSummary(product, hold, null));
+        log(state, ctx, "alert", url, holdSummary(look, hold, null));
         if (current.delivered) {
           const m = messages[ctx.config.language];
-          await notify(ctx, state, product.slug, {
+          await notify(ctx, state, url, {
             kind: "reserved",
-            title: m.reservedTitle(product.name),
-            ...holdMessage(ctx, product, { ...current, hold }, null),
+            title: m.reservedTitle(nameOf(url, state.products[url].seen)),
+            ...holdMessage(ctx, look, { ...current, hold }, null),
           });
         }
       }
       return { watch: { ...current, hold }, failure: null };
     }
     case "handedOff":
-      return { watch: product.stock === 0 ? { kind: "watching" } : watch, failure: null };
+      return { watch: listing.available ? watch : { kind: "watching" }, failure: null };
     default: {
       const exhaustive: never = watch;
       return exhaustive;
@@ -354,18 +401,21 @@ async function step(
   }
 }
 
+const canHold = (look: Look): look is Look & { adapter: { cart: CartAdapter } } =>
+  look.adapter.cart !== undefined && look.listing.cartItem !== null;
+
 async function deliverRestock(
   ctx: Context,
   state: State,
-  product: Product,
+  look: Look,
   alert: Extract<Watch, { kind: "alerted" }>,
   failure: string | null,
 ): Promise<Watch> {
   const m = messages[ctx.config.language];
-  const delivery = await notify(ctx, state, product.slug, {
+  const delivery = await notify(ctx, state, look.url, {
     kind: "restock",
-    title: m.restockTitle(product.name),
-    ...holdMessage(ctx, product, alert, failure),
+    title: m.restockTitle(nameOf(look.url, state.products[look.url].seen)),
+    ...holdMessage(ctx, look, alert, failure),
   });
   return delivery ? { ...alert, delivered: true, receipt: delivery.receipt } : alert;
 }
@@ -373,7 +423,7 @@ async function deliverRestock(
 async function checkReceipt(
   ctx: Context,
   state: State,
-  slug: string,
+  url: string,
   watch: Extract<Watch, { kind: "alerted" }>,
 ): Promise<{ status: "acknowledged" | "expired" | null; watch: Extract<Watch, { kind: "alerted" }> }> {
   if (!watch.receipt || !ctx.channels.includes("pushover")) return { status: null, watch };
@@ -381,59 +431,60 @@ async function checkReceipt(
     return { status: await pushoverAcknowledged(ctx.transport, ctx.values, watch.receipt), watch };
   } catch (err) {
     if (!watch.receiptErrorLogged) {
-      log(state, ctx, "error", slug, `Could not check Pushover receipt: ${errorText(err)}`);
+      log(state, ctx, "error", url, `Could not check Pushover receipt: ${errorText(err)}`);
       return { status: null, watch: { ...watch, receiptErrorLogged: true } };
     }
     return { status: null, watch };
   }
 }
 
-async function cancelEmergency(ctx: Context, state: State, slug: string, receipt: string): Promise<void> {
+async function cancelEmergency(ctx: Context, state: State, url: string, receipt: string): Promise<void> {
   if (!ctx.channels.includes("pushover")) return;
   try {
     await cancelPushover(ctx.transport, ctx.values, receipt);
   } catch (err) {
-    log(state, ctx, "error", slug, `Could not cancel Pushover alert: ${errorText(err)}`);
+    log(state, ctx, "error", url, `Could not cancel Pushover alert: ${errorText(err)}`);
   }
 }
 
-async function handOff(ctx: Context, state: State, slug: string, watch: Watch, cancelReceipt: boolean): Promise<Watch> {
+async function handOff(ctx: Context, state: State, url: string, watch: Watch, cancelReceipt: boolean): Promise<Watch> {
   if (watch.kind === "alerted") {
-    if (watch.hold) await freeOwnHold(ctx, state, slug, watch.hold);
-    if (cancelReceipt && watch.receipt) await cancelEmergency(ctx, state, slug, watch.receipt);
+    if (watch.hold) await freeOwnHold(ctx, state, url, watch.hold);
+    if (cancelReceipt && watch.receipt) await cancelEmergency(ctx, state, url, watch.receipt);
   }
   return { kind: "handedOff" };
 }
 
 /** Sends to every channel and logs failures; returns null when nothing was delivered. */
-async function notify(ctx: Context, state: State, slug: string | null, n: Notification) {
+async function notify(ctx: Context, state: State, url: string | null, n: Notification) {
   try {
     const delivery = await broadcast(ctx.transport, ctx.values, ctx.channels, n);
-    for (const f of delivery.failures) log(state, ctx, "error", slug, `${f.channel} failed: ${f.error}`);
+    for (const f of delivery.failures) log(state, ctx, "error", url, `${f.channel} failed: ${f.error}`);
     return delivery;
   } catch (err) {
-    log(state, ctx, "error", slug, `Notification not delivered: ${errorText(err)}`);
+    log(state, ctx, "error", url, `Notification not delivered: ${errorText(err)}`);
     return null;
   }
 }
 
-const alertLink = (ctx: Context, product: Product, token: string) =>
-  ctx.linkBase ? `${ctx.linkBase}/go/${token}` : productUrl(ctx.config.shop, product.slug);
+const alertLink = (ctx: Context, url: string, token: string) => (ctx.linkBase ? `${ctx.linkBase}/go/${token}` : url);
 
 function holdMessage(
   ctx: Context,
-  product: Product,
+  look: Look,
   alert: Extract<Watch, { kind: "alerted" }>,
   failure: string | null,
 ): Pick<Notification, "message" | "url" | "urlTitle"> {
   const m = messages[ctx.config.language];
-  const url = alertLink(ctx, product, alert.token);
-  if (!alert.hold) return { message: m.notHeld(product.stock, failure ?? "?"), url, urlTitle: m.openProduct };
+  const url = alertLink(ctx, look.url, alert.token);
+  const stock = m.stock(look.listing.stock);
+  if (!canHold(look)) return { message: m.available(stock), url, urlTitle: m.openProduct };
+  if (!alert.hold) return { message: m.notHeld(stock, failure ?? "?"), url, urlTitle: m.openProduct };
   switch (alert.hold.cart.kind) {
     case "user":
-      return { message: m.heldYours(product.stock), url, urlTitle: m.openProduct };
+      return { message: m.heldYours(stock), url, urlTitle: m.openProduct };
     case "own":
-      return { message: m.heldOwn(product.stock), url, urlTitle: ctx.linkBase ? m.releaseAndOpen : m.openProduct };
+      return { message: m.heldOwn(stock), url, urlTitle: ctx.linkBase ? m.releaseAndOpen : m.openProduct };
     default: {
       const exhaustive: never = alert.hold.cart;
       return exhaustive;
@@ -441,22 +492,51 @@ function holdMessage(
   }
 }
 
-function holdSummary(product: Product, hold: Hold | null, failure: string | null): string {
-  if (!hold) return `${product.stock} in stock; could not reserve it (${failure})`;
-  return `${product.stock} in stock; reserved in ${hold.cart.kind === "user" ? "your cart" : "stargazer's cart"}`;
+function holdSummary(look: Look, hold: Hold | null, failure: string | null): string {
+  const what = describe(look.listing);
+  if (!canHold(look)) return `${what}; alerted`;
+  if (!hold) return `${what}; could not reserve it (${failure})`;
+  return `${what}; reserved in ${hold.cart.kind === "user" ? "your cart" : "stargazer's cart"}`;
 }
+
+// --- carts ------------------------------------------------------------------------------------
+
+const memo = (state: State, url: string): Memo => (state.memos[originOf(url)] ??= {});
+
+const cartOf = (state: State, url: string): CartAdapter | null => {
+  const id = state.products[url]?.seen?.adapter;
+  return (id && adapterById(id)?.cart) || null;
+};
+
+/**
+ * The shop the cart cookie belongs to: the first watched product whose shop takes reservations.
+ * The cookie is never sent anywhere else.
+ */
+function cookieOrigin(ctx: Context, state: State): string | null {
+  const url = ctx.config.products.find((u) => cartOf(state, u));
+  return url ? originOf(url) : null;
+}
+
+const userCookie = (ctx: Context, state: State, url: string) =>
+  ctx.config.cookie && cookieOrigin(ctx, state) === originOf(url) ? ctx.config.cookie : null;
 
 async function reserve(
   ctx: Context,
   state: State,
-  product: Product,
+  look: Look & { adapter: { cart: CartAdapter } },
   prev: Hold | null,
 ): Promise<{ hold: Hold | null; failure: string | null }> {
-  const quantity = quantityFor(ctx, product);
-  const sent = prev?.cart.kind === "own" ? prev.cart.cookie : ctx.config.cookie;
-  let write: CartWrite;
+  const item = look.listing.cartItem as CartItem;
+  const quantity = quantityFor(ctx, look.listing.stock, item.maxPerOrder);
+  const cookie = prev?.cart.kind === "own" ? prev.cart.cookie : userCookie(ctx, state, look.url);
+  let write;
   try {
-    write = await cartWrite(ctx, state, product.slug, { cookie: sent, productId: product.id, quantity });
+    write = await look.adapter.cart.write(ctx.transport.fetch, memo(state, look.url), {
+      productUrl: look.url,
+      cookie,
+      itemId: item.id,
+      quantity,
+    });
   } catch (err) {
     return { hold: null, failure: errorText(err) };
   }
@@ -464,92 +544,88 @@ async function reserve(
   if (!line || line.quantity === 0) {
     return { hold: null, failure: write.result.ok ? "the shop returned no cart line" : write.result.error };
   }
-  // The shop opens a fresh cart, and sets its cookie, whenever the cookie we sent is missing or
-  // no longer valid.
+  // The shop opens a fresh cart, and sets its cookie, whenever the cookie sent is missing or no
+  // longer valid.
   const cart: Cart = write.issuedCookie
     ? { kind: "own", cookie: write.issuedCookie }
     : (prev?.cart ?? { kind: "user" });
-  return { hold: { productId: product.id, quantity: line.quantity, cart, until: expiresAtMs(line) }, failure: null };
+  return { hold: { itemId: item.id, quantity: line.quantity, cart, until: line.expiresAt }, failure: null };
 }
 
-const quantityFor = (ctx: Context, p: { stock: number; maxPerOrder: number | null }) =>
-  Math.max(1, Math.min(ctx.config.quantity, p.stock, p.maxPerOrder ?? Number.POSITIVE_INFINITY));
+const quantityFor = (ctx: Context, stock: number | null, maxPerOrder: number | null) =>
+  Math.max(1, Math.min(ctx.config.quantity, stock ?? Infinity, maxPerOrder ?? Infinity));
 
-async function freeOwnHold(ctx: Context, state: State, slug: string, hold: Hold): Promise<void> {
+async function freeOwnHold(ctx: Context, state: State, url: string, hold: Hold): Promise<void> {
   if (hold.cart.kind !== "own") return;
+  const cart = cartOf(state, url);
+  if (!cart) return;
   try {
-    await cartWrite(ctx, state, slug, { cookie: hold.cart.cookie, productId: hold.productId, quantity: 0 });
+    await cart.write(ctx.transport.fetch, memo(state, url), {
+      productUrl: url,
+      cookie: hold.cart.cookie,
+      itemId: hold.itemId,
+      quantity: 0,
+    });
   } catch (err) {
-    log(state, ctx, "error", slug, `Could not release stargazer's hold (it expires on its own): ${errorText(err)}`);
+    log(state, ctx, "error", url, `Could not release stargazer's hold (it expires on its own): ${errorText(err)}`);
   }
 }
 
-// Uses the known add-to-cart action, finding it again when the shop redeployed.
-async function cartWrite(
-  ctx: Context,
-  state: State,
-  slug: string,
-  opts: { cookie: string | null; productId: string; quantity: number },
-): Promise<CartWrite> {
-  const run = (actionId: string) => writeCartLine(ctx.transport.fetch, ctx.config.shop, { actionId, slug, ...opts });
-  if (state.actionId) {
-    try {
-      return await run(state.actionId);
-    } catch (err) {
-      if (!(err instanceof UnknownActionError)) throw err;
-    }
-  }
-  state.actionId = await discoverCartAction(ctx.transport.fetch, ctx.config.shop, slug);
-  log(state, ctx, "info", null, "Found the shop's add-to-cart action");
-  return run(state.actionId);
-}
-
-// Daily, and whenever the cookie changes: a no-op cart write that tells whether the shop still
-// accepts the user's cookie.
+// Daily, and whenever the cookie changes: asks the shop whether it still accepts the user's cookie.
 async function checkCookie(ctx: Context, state: State): Promise<void> {
   const cookie = ctx.config.cookie;
-  if (cookie === null) {
+  const origin = cookieOrigin(ctx, state);
+  if (cookie === null || origin === null) {
     state.cookieCheck = null;
     return;
   }
   const last = state.cookieCheck;
-  if (last && last.cookie === cookie && ctx.now() - last.at < COOKIE_CHECK_EVERY_MS) return;
-  const write = await cartWrite(ctx, state, ctx.config.products[0], { cookie, productId: NIL_PRODUCT_ID, quantity: 0 });
-  const valid = write.issuedCookie === null;
-  state.cookieCheck = { cookie, valid, at: ctx.now() };
-  if (valid || (last?.cookie === cookie && !last.valid)) return;
+  const same = last?.cookie === cookie && last.origin === origin;
+  if (same && ctx.now() - last.at < COOKIE_CHECK_EVERY_MS) return;
+  const url = ctx.config.products.find((u) => originOf(u) === origin) as string;
+  const cart = cartOf(state, url) as CartAdapter;
+  const valid = await cart.accepts(ctx.transport.fetch, memo(state, url), url, cookie);
+  state.cookieCheck = { cookie, origin, valid, at: ctx.now() };
+  if (valid || (same && !last.valid)) return;
   const m = messages[ctx.config.language];
   log(state, ctx, "error", null, "The shop no longer accepts your cart cookie");
   await notify(ctx, state, null, { kind: "problem", title: m.cookieTitle, message: m.cookieBody });
 }
 
+// --- the alert link and the checkout userscript -----------------------------------------------
+
 /**
- * The "Release & open" / "Open product" alert link: the user is taking over. The product URL
- * carries a claim in its fragment (never sent to the shop) for the optional checkout userscript.
+ * The "Release & open" / "Open product" alert link: the user is taking over. For shops that take
+ * reservations, the product URL carries a claim in its fragment (never sent to the shop) for the
+ * optional checkout userscript.
  */
 export async function openAlert(ctx: Context, prev: State, token: string): Promise<{ state: State; url: string }> {
   const state = await adopt(ctx, prev);
-  const slug = Object.keys(state.products).find((s) => {
-    const w = state.products[s].watch;
+  const url = Object.keys(state.products).find((u) => {
+    const w = state.products[u].watch;
     return w.kind === "alerted" && w.token === token;
   });
-  if (!slug) return { state, url: ctx.config.shop.listingUrl };
-  log(state, ctx, "info", slug, "Alert link opened; the product is yours to buy");
-  const watch = state.products[slug].watch;
+  if (!url) return { state, url: ctx.config.listingUrl ?? ctx.config.products[0] };
+  log(state, ctx, "info", url, "Alert link opened; the product is yours to buy");
+  const watch = state.products[url].watch;
   const heldInYourCart = watch.kind === "alerted" && watch.hold?.cart.kind === "user";
-  state.products[slug].watch = await handOff(ctx, state, slug, watch, true);
+  state.products[url].watch = await handOff(ctx, state, url, watch, true);
+  if (!cartOf(state, url)) return { state, url };
   const claim = ctx.randomId();
-  state.claims[claim] = { slug, heldInYourCart, expiresAt: ctx.now() + CLAIM_TTL_MS };
-  return { state, url: `${productUrl(ctx.config.shop, slug)}#stargazer=${claim}` };
+  state.claims[claim] = { url, heldInYourCart, expiresAt: ctx.now() + CLAIM_TTL_MS };
+  return { state, url: `${url}#stargazer=${claim}` };
 }
 
 export class ClaimError extends Error {}
 
-function claimed(state: State, claim: string): Claim & { seen: Seen } {
+function claimed(state: State, claim: string): Claim & { seen: Seen; item: CartItem; cart: CartAdapter } {
   const c = state.claims[claim];
-  const seen = c && state.products[c.slug]?.seen;
-  if (!c || !seen) throw new ClaimError("this alert link has expired; open the product and add it to your cart");
-  return { ...c, seen };
+  const seen = c && state.products[c.url]?.seen;
+  const cart = c && cartOf(state, c.url);
+  if (!c || !seen?.cartItem || !cart) {
+    throw new ClaimError("this alert link has expired; open the product and add it to your cart");
+  }
+  return { ...c, seen, item: seen.cartItem, cart };
 }
 
 /** What the checkout userscript needs to put the product in its browser's cart and fill the form. */
@@ -573,24 +649,22 @@ export interface Handoff {
 export async function handoff(ctx: Context, prev: State, claim: string): Promise<{ state: State; value: Handoff }> {
   const state = await adopt(ctx, prev);
   const c = claimed(state, claim);
-  if (!state.actionId) {
-    state.actionId = await discoverCartAction(ctx.transport.fetch, ctx.config.shop, c.slug);
-  }
+  const browser = await c.cart.browserCart(ctx.transport.fetch, memo(state, c.url), c.url);
   return {
     state,
     value: {
       product: {
-        productId: c.seen.id,
-        slug: c.slug,
-        name: c.seen.name,
-        priceCents: c.seen.priceCents,
-        currency: c.seen.currency,
-        imagePath: c.seen.imagePath,
+        productId: c.item.id,
+        slug: c.item.slug,
+        name: c.item.name,
+        priceCents: c.item.priceCents,
+        currency: c.item.currency,
+        imagePath: c.item.imagePath,
       },
-      quantity: quantityFor(ctx, { stock: Math.max(1, c.seen.stock), maxPerOrder: c.seen.maxPerOrder }),
-      productUrl: productUrl(ctx.config.shop, c.slug),
-      checkoutUrl: checkoutUrl(ctx.config.shop),
-      actionId: state.actionId,
+      quantity: quantityFor(ctx, c.seen.stock === null ? null : Math.max(1, c.seen.stock), c.item.maxPerOrder),
+      productUrl: c.url,
+      checkoutUrl: browser.checkoutUrl,
+      actionId: browser.actionId,
       heldInYourCart: c.heldInYourCart,
       details: ctx.config.checkout,
     },
@@ -601,10 +675,16 @@ export async function handoff(ctx: Context, prev: State, claim: string): Promise
 export async function releaseForClaim(ctx: Context, prev: State, claim: string): Promise<State> {
   const state = await adopt(ctx, prev);
   const c = claimed(state, claim);
-  if (!c.heldInYourCart || !ctx.config.cookie) return state;
-  await cartWrite(ctx, state, c.slug, { cookie: ctx.config.cookie, productId: c.seen.id, quantity: 0 });
+  const cookie = userCookie(ctx, state, c.url);
+  if (!c.heldInYourCart || !cookie) return state;
+  await c.cart.write(ctx.transport.fetch, memo(state, c.url), {
+    productUrl: c.url,
+    cookie,
+    itemId: c.item.id,
+    quantity: 0,
+  });
   state.claims[claim] = { ...state.claims[claim], heldInYourCart: false };
-  log(state, ctx, "info", c.slug, "Moved the reservation to the browser that opened the alert");
+  log(state, ctx, "info", c.url, "Moved the reservation to the browser that opened the alert");
   return state;
 }
 
@@ -620,11 +700,11 @@ export async function orderPlaced(ctx: Context, prev: State, claim: string, paym
   }
   if (url.protocol !== "https:") throw new ClaimError("not a payment URL");
   delete state.claims[claim];
-  log(state, ctx, "alert", c.slug, "Order placed; sent the payment link");
+  log(state, ctx, "alert", c.url, "Order placed; sent the payment link");
   const m = messages[ctx.config.language];
-  await notify(ctx, state, c.slug, {
+  await notify(ctx, state, c.url, {
     kind: "payment",
-    title: m.paymentTitle(c.seen.name),
+    title: m.paymentTitle(nameOf(c.url, c.seen)),
     message: m.paymentBody,
     url: url.href,
     urlTitle: m.pay,
@@ -632,15 +712,25 @@ export async function orderPlaced(ctx: Context, prev: State, claim: string, paym
   return state;
 }
 
-/** Dashboard "Re-arm": back to watching, releasing any stargazer hold. */
-export async function rearm(ctx: Context, prev: State, slug: string): Promise<State> {
+// --- dashboard --------------------------------------------------------------------------------
+
+export class NotWatchedError extends Error {}
+
+/** Dashboard "Let it go" / "Watch again": back to watching, releasing any stargazer hold. */
+export async function rearm(ctx: Context, prev: State, url: string): Promise<State> {
   const state = await adopt(ctx, prev);
-  const ps = state.products[slug];
-  if (!ps) throw new Error(`not watching ${slug}`);
-  await handOff(ctx, state, slug, ps.watch, true);
+  const ps = state.products[url];
+  if (!ps) throw new NotWatchedError(`not watching ${url}`);
+  await handOff(ctx, state, url, ps.watch, true);
   ps.watch = { kind: "watching" };
-  log(state, ctx, "info", slug, "Re-armed from the dashboard");
+  log(state, ctx, "info", url, "Re-armed from the dashboard");
   return state;
+}
+
+/** Origins of watched shops that take reservations: where the checkout userscript may run. */
+export function cartOrigins(config: Config | null, state: State): string[] {
+  if (!config) return [];
+  return [...new Set(config.products.filter((u) => cartOf(state, u)).map(originOf))];
 }
 
 export function cookieState(config: Config | null, state: State): CookieState {
@@ -652,18 +742,22 @@ export function cookieState(config: Config | null, state: State): CookieState {
 
 export function productStatuses(config: Config | null, state: State): ProductStatus[] {
   if (!config) return [];
-  return config.products.map((slug) => {
-    const ps = state.shop === config.shop.origin ? state.products[slug] : undefined;
+  return config.products.map((url) => {
+    const ps = state.products[url];
+    const seen = ps?.seen ?? null;
     const watch = ps?.watch ?? { kind: "watching" };
     const hold = watch.kind === "alerted" ? watch.hold : null;
     return {
-      slug,
-      url: productUrl(config.shop, slug),
-      name: ps?.seen?.name ?? null,
-      imageUrl: ps?.seen?.imageUrl ?? null,
-      price: ps?.seen?.price ?? null,
-      stock: ps?.seen?.stock ?? null,
-      checkedAt: ps?.seen?.checkedAt ?? null,
+      url,
+      label: productLabel(url),
+      adapter: seen?.adapter ?? null,
+      reserves: seen ? seen.cartItem !== null && adapterById(seen.adapter)?.cart !== undefined : null,
+      name: seen?.name ?? null,
+      imageUrl: seen?.imageUrl ?? null,
+      price: seen?.price ?? null,
+      available: seen?.available ?? null,
+      stock: seen?.stock ?? null,
+      checkedAt: seen?.checkedAt ?? null,
       watch: watch.kind,
       alertedAt: watch.kind === "alerted" ? watch.at : null,
       hold: hold ? { cart: hold.cart.kind === "user" ? "yours" : "stargazer", until: hold.until } : null,

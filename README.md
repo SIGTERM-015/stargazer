@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/checks-every%2015%20s-E8C27A?style=flat-square&labelColor=15133A" alt="Checks every 15 seconds">
 </p>
 
-**stargazer** watches products on an online shop. The moment one is back in stock it **reserves it
+**stargazer** watches products on online shops. The moment one is back in stock it **reserves it
 in your cart** and **wakes you up** on every channel you set up. Tap the alert and, with the
 optional userscript, you land on a checkout that is already filled in: solve the CAPTCHA, pay, done.
 
@@ -34,17 +34,19 @@ it fits in the allowance of the Workers Paid plan.
 - [Pausing](#pausing)
 - [How it works](#how-it-works)
 - [Supported shops](#supported-shops)
+- [Docs: checkout](docs/checkout.md) · [pausing](docs/pause.md) · [adapters](docs/adapters.md)
 - [Development](#development)
 
 ## Features
 
 |  |  |
 |---|---|
-| **Holds the item for you** | On restock it reserves the product through the shop's own cart, in your cart if you gave it your cart cookie, in its own otherwise. The hold is renewed until you act on the alert (3 hours at most). |
+| **Any shop, through adapters** | Products are URLs from any shop. Each is read by the adapter that recognises its page; shops without one are watched through a [stock rule](docs/adapters.md#watching-a-shop-without-an-adapter) you write in the dashboard. |
+| **Holds the item for you** | Where the shop's cart reserves stock, stargazer puts the product there on restock, in your cart if you gave it your cart cookie, in its own otherwise. The hold is renewed until you act on the alert (3 hours at most). |
 | **Loud where it matters** | Restock alerts go out at each channel's highest priority: Pushover emergency (repeats until acknowledged), ntfy max, Gotify 10… |
 | **Seven channels** | Pushover, ntfy, Telegram, Discord, Gotify, a JSON webhook and email through Cloudflare Email Service. One failing never blocks the others. |
 | **From alert to payment** | Optional [userscript](docs/checkout.md): the alert link fills your cart and the checkout form, and the shop's payment page is sent to your phone once you order. |
-| **A dashboard with character** | An observing notebook at the Worker's URL: live stock, holds with countdowns, a product picker fed by the shop's catalog, per-channel tests, activity log. Light and dark, works on a phone. |
+| **A dashboard with character** | An observing notebook at the Worker's URL: live stock, holds with countdowns, a product picker fed by a shop's catalog, per-channel tests, activity log. Light and dark, works on a phone. |
 | **Fast** | Checks run on a Durable Object alarm, every 15 s to 5 min. |
 | **Self-healing** | Finds the shop's add-to-cart action again after a redeploy, warns when your cart cookie expires, tells you when the shop has been unreachable for 15 minutes. |
 | **Pause when you can't act** | [Pause](docs/pause.md) for a few hours or between two dates (a night, a holiday). Running alerts stop ringing, and anything still in stock is reported when the pause ends. |
@@ -82,8 +84,9 @@ the browser.
 
 | Setting | Variable | Notes |
 |---|---|---|
-| Shop URL | `SHOP_URL` | The listing page, e.g. `https://shop.example/en/shop`. Products live at `<SHOP_URL>/<slug>`. |
-| Products | `PRODUCTS` | Comma-separated slugs, or pick them from the shop's catalog in the dashboard. |
+| Products | `PRODUCTS` | Product page URLs from any shop, one per line or comma-separated. |
+| Shop URL | `SHOP_URL` | Optional listing page, e.g. `https://shop.example/en/shop`: enables **Pick from shop**, and lets you write its products as bare slugs. |
+| Stock rules | `STOCK_RULES` | For shops without an adapter, e.g. `shop.example: sold out when "Out of stock"`. See [Shops and adapters](docs/adapters.md). |
 | Check every | `INTERVAL_SECONDS` | `15`, `30`, `60` (default), `120` or `300`. |
 | Quantity to reserve | `QUANTITY` | Default `1`, capped by stock and the shop's per-order limit. |
 | Your cart cookie | `CART_COOKIE` | Optional, see [Your cart cookie](#your-cart-cookie). |
@@ -196,11 +199,15 @@ requests.
 
 ## Supported shops
 
-stargazer reads stock from the page payload of **Next.js App Router storefronts** that reserve stock
-through a `writeCartLine` server action and a `__Host-cart_id` cart cookie. Point it at the shop's
-listing page and open **Pick from shop** in the dashboard: if products show up, it works.
+Every product is read by the first **adapter** that recognises its page:
 
-Other storefronts need their own adapter in [`src/shop.ts`](src/shop.ts). Contributions welcome.
+| Adapter | Shops | Reserves | Userscript |
+|---|---|---|---|
+| `next-cart` | Next.js App Router storefronts that reserve stock with a `writeCartLine` server action and a `__Host-cart_id` cookie | yes | yes |
+| `text` | any shop, with a stock rule you write: `shop.example: sold out when "Out of stock"` | no, alerts only | no |
+
+Adding a platform is one file in [`src/shops/`](src/shops). The guide, with a worked example, is in
+[docs/adapters.md](docs/adapters.md). Contributions welcome.
 
 > [!NOTE]
 > Use stargazer on shops whose terms allow automated checks, and keep the interval reasonable:
@@ -218,15 +225,15 @@ npm run check                    # typecheck, formatting and tests
 | Path | What lives there |
 |---|---|
 | [`src/monitor.ts`](src/monitor.ts) | The check loop: pure state in, state out, all I/O behind a `Context`. |
-| [`src/shop.ts`](src/shop.ts) | Everything that depends on how the shop is built. |
+| [`src/shops/`](src/shops) | Shop adapters: everything that depends on how a shop is built. |
 | [`src/notify.ts`](src/notify.ts) | The seven notification channels. |
 | [`src/config.ts`](src/config.ts) | Every setting, defined once: dashboard and env resolution, validation. |
 | [`src/index.ts`](src/index.ts) | The Worker, the Durable Object, sessions and routes. |
 | [`src/userscript.ts`](src/userscript.ts) | The checkout userscript, generated per deployment. |
 | [`src/ui.html`](src/ui.html) | The dashboard, one file. Its design is described in [DESIGN.md](DESIGN.md). |
 
-The tests drive the real check loop against an in-memory shop that serves Next.js-style pages
-([`test/fixtures`](test/fixtures)) and fake notification services.
+The tests drive the real check loop against two in-memory shops (a Next.js storefront with a cart,
+and one watched through a stock rule) and fake notification services.
 
 ## License
 

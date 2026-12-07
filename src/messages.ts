@@ -2,9 +2,12 @@ import type { Language } from "./config.ts";
 
 export interface Messages {
   restockTitle: (name: string) => string;
-  heldYours: (stock: number) => string;
-  heldOwn: (stock: number) => string;
-  notHeld: (stock: number, why: string) => string;
+  // `stock` is "3 in stock" / "In stock" depending on whether the shop shows a count.
+  heldYours: (stock: string) => string;
+  heldOwn: (stock: string) => string;
+  notHeld: (stock: string, why: string) => string;
+  available: (stock: string) => string;
+  stock: (n: number | null) => string;
   reservedTitle: (name: string) => string;
   openProduct: string;
   releaseAndOpen: string;
@@ -22,12 +25,14 @@ export interface Messages {
 const en: Messages = {
   restockTitle: (name) => `${name} is back in stock!`,
   heldYours: (stock) =>
-    `${stock} in stock. Reserved in your cart. Open the link to check out; with the stargazer userscript ` +
+    `${stock}. Reserved in your cart. Open the link to check out; with the stargazer userscript ` +
     "your cart and the checkout form fill themselves.",
   heldOwn: (stock) =>
-    `${stock} in stock. Held in stargazer's cart because your cart cookie is missing or expired. ` +
+    `${stock}. Held in stargazer's cart because your cart cookie is missing or expired. ` +
     "The link releases the hold and opens the product: add it to your cart right away.",
-  notHeld: (stock, why) => `${stock} in stock, but it could not be reserved (${why}). Hurry!`,
+  notHeld: (stock, why) => `${stock}, but it could not be reserved (${why}). Hurry!`,
+  available: (stock) => `${stock}. Open the product and buy it before it sells out again.`,
+  stock: (n) => (n === null ? "In stock" : `${n} in stock`),
   reservedTitle: (name) => `Reserved: ${name}`,
   openProduct: "Open product",
   releaseAndOpen: "Release & open",
@@ -47,12 +52,14 @@ const en: Messages = {
 const es: Messages = {
   restockTitle: (name) => `¡${name} disponible!`,
   heldYours: (stock) =>
-    `${stock} en stock. Reservado en tu carrito. Abre el enlace para comprarlo; con el userscript de stargazer ` +
+    `${stock}. Reservado en tu carrito. Abre el enlace para comprarlo; con el userscript de stargazer ` +
     "el carrito y el formulario se rellenan solos.",
   heldOwn: (stock) =>
-    `${stock} en stock. Reservado en el carrito de stargazer porque tu cookie del carrito falta o ha caducado. ` +
+    `${stock}. Reservado en el carrito de stargazer porque tu cookie del carrito falta o ha caducado. ` +
     "El enlace libera la reserva y abre el producto: añádelo al carrito en cuanto cargue.",
-  notHeld: (stock, why) => `${stock} en stock, pero no se ha podido reservar (${why}). ¡Corre!`,
+  notHeld: (stock, why) => `${stock}, pero no se ha podido reservar (${why}). ¡Corre!`,
+  available: (stock) => `${stock}. Abre el producto y cómpralo antes de que se agote otra vez.`,
+  stock: (n) => (n === null ? "Disponible" : `${n} en stock`),
   reservedTitle: (name) => `Reservado: ${name}`,
   openProduct: "Abrir producto",
   releaseAndOpen: "Liberar y abrir",

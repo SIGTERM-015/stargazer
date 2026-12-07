@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { applyPatch, resolve } from "../src/config.ts";
-import { parseCatalog, parseProduct, shopFrom } from "../src/shop.ts";
+import { readCatalog, readPage } from "../src/shops/index.ts";
 import { SHOP_HTML } from "./world.ts";
 
 test("dashboard values override env vars; null falls back to the env var", () => {
   const env = { SHOP_URL: "https://shop.example/es/shop", PRODUCTS: "a", NTFY_URL: "https://ntfy.example/t" };
   const r = resolve(env, { PRODUCTS: "b, c", INTERVAL_SECONDS: "15" }, false);
   assert.deepEqual(r.config, {
-    shop: { origin: "https://shop.example", listingUrl: "https://shop.example/es/shop" },
-    products: ["b", "c"],
+    products: ["https://shop.example/es/shop/b", "https://shop.example/es/shop/c"],
+    listingUrl: "https://shop.example/es/shop",
+    rules: [],
     intervalSeconds: 15,
     quantity: 1,
     cookie: null,
@@ -19,8 +20,8 @@ test("dashboard values override env vars; null falls back to the env var", () =>
   assert.deepEqual(
     r.fields.filter((f) => ["SHOP_URL", "PRODUCTS", "QUANTITY"].includes(f.key)).map((f) => [f.key, f.source, f.value]),
     [
-      ["SHOP_URL", "env", "https://shop.example/es/shop"],
       ["PRODUCTS", "ui", "b, c"],
+      ["SHOP_URL", "env", "https://shop.example/es/shop"],
       ["QUANTITY", "unset", null],
     ],
   );
@@ -28,7 +29,7 @@ test("dashboard values override env vars; null falls back to the env var", () =>
   assert.deepEqual(r.problems, []);
 
   const back = resolve(env, applyPatch({ PRODUCTS: "b, c" }, { PRODUCTS: null }), false);
-  assert.deepEqual(back.config?.products, ["a"]);
+  assert.deepEqual(back.config?.products, ["https://shop.example/es/shop/a"]);
 });
 
 test("secrets never reach the browser", () => {
@@ -59,7 +60,6 @@ test("problems explain what is missing or wrong", () => {
     "Shop URL (SHOP_URL) must be an https URL.",
     "Check every (INTERVAL_SECONDS) must be one of 15, 30, 60, 120, 300.",
     "Email needs the EMAIL send_email binding in wrangler.jsonc.",
-    "Set the shop URL.",
     "Pick at least one product to watch.",
     "Configure at least one notification channel.",
   ]);
@@ -67,7 +67,7 @@ test("problems explain what is missing or wrong", () => {
 });
 
 test("invalid dashboard edits are rejected with a readable message", () => {
-  assert.throws(() => applyPatch({}, { PRODUCTS: "ok-slug, bad slug!" }), /Products: not a product slug: slug!/);
+  assert.throws(() => applyPatch({}, { PRODUCTS: "ok-slug, bad slug!" }), /Products: not a product URL or slug: slug!/);
   assert.throws(() => applyPatch({}, { NOPE: "x" }), /unknown setting NOPE/);
   assert.deepEqual(applyPatch({ QUANTITY: "2" }, { QUANTITY: " 3 ", LANGUAGE: "es" }), {
     QUANTITY: "3",
@@ -75,17 +75,36 @@ test("invalid dashboard edits are rejected with a readable message", () => {
   });
 });
 
+test("products are URLs from any shop; slugs need the shop URL", () => {
+  const r = resolve(
+    {
+      PRODUCTS: "https://a.example/x/one#frag, two\nhttps://b.example/p/three",
+      STOCK_RULES: 'b.example: in stock when "Add to bag"',
+      NTFY_URL: "https://ntfy.example/t",
+    },
+    {},
+    false,
+  );
+  assert.deepEqual(r.problems, [
+    'Products (PRODUCTS) "two" is a slug; write the full product URL or set the shop URL.',
+  ]);
+  assert.deepEqual(r.config?.products, ["https://a.example/x/one", "https://b.example/p/three"]);
+  assert.deepEqual(r.config?.rules, [{ host: "b.example", when: "in stock", text: "Add to bag" }]);
+  assert.throws(() => applyPatch({}, { STOCK_RULES: "b.example: maybe" }), /Stock rules: cannot read rule/);
+});
+
 test("reads the catalog from the storefront payload", () => {
-  const shop = shopFrom("https://shop.example/es/shop/?utm=x");
-  assert.equal(shop.listingUrl, "https://shop.example/es/shop");
-  const catalog = parseCatalog(shop, SHOP_HTML);
+  const catalog = readCatalog({ url: new URL("https://shop.example/es/shop/?utm=x"), html: SHOP_HTML });
   assert.deepEqual(
-    catalog.map((c) => [c.slug, c.price, c.stock]),
+    catalog?.map((c) => [c.url, c.price, c.stock]),
     [
-      ["comet-dust-candle", "50,00\u00a0€", 0],
-      ["blue-nebula-tea", "40,00\u00a0€", 0],
-      ["orbit-star-map", "100,00\u00a0€", 0],
+      ["https://shop.example/es/shop/comet-dust-candle", "50,00\u00a0€", 0],
+      ["https://shop.example/es/shop/blue-nebula-tea", "40,00\u00a0€", 0],
+      ["https://shop.example/es/shop/orbit-star-map", "100,00\u00a0€", 0],
     ],
   );
-  assert.throws(() => parseProduct(shop, SHOP_HTML, "missing-product"), /no product data for "missing-product"/);
+  assert.throws(
+    () => readPage({ url: new URL("https://shop.example/es/shop/missing-product"), html: SHOP_HTML }, []),
+    /no adapter recognises shop\.example/,
+  );
 });
