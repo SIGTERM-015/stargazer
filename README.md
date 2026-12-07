@@ -194,8 +194,8 @@ The JSON API the dashboard and the userscript use is documented in [`src/api.ts`
 ### Cost
 
 stargazer fits in the **free Workers plan**. A look at a product costs well under a millisecond of
-CPU; a whole check, with its single storage write, a few milliseconds. Measured on a live
-deployment watching two products:
+CPU; a whole check, with its single storage write, a few milliseconds. For two watched
+products:
 
 | Free plan limit | Every 60 s (default) | Every 15 s (fastest) |
 |---|---|---|
