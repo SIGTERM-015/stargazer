@@ -226,6 +226,21 @@
     .acts { grid-area: acts; display: flex; align-items: center; gap: 2px; padding-bottom: 9px; }
     .acts .lock { font-size: 13px; color: var(--ink-2); margin-left: 4px; }
 
+    /* ---------- Pause: a note in the margin of the log ---------- */
+    .pause:empty { display: none; }
+    .pause { padding: 18px 0 4px; }
+    .pause .on { font: italic 500 19px/1.35 var(--serif); color: var(--ink); }
+    .pause .on b { font: 500 14px var(--mono); font-style: normal; color: var(--ink); }
+    .pause .on .link { margin-left: 10px; font: 500 13px var(--sans); }
+    .pause form { display: grid; gap: 12px; padding: 4px 0 10px; border-bottom: 1px solid var(--rule); }
+    .pause .quick { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .pause .quick span { font: italic 500 17px var(--serif); color: var(--ink-2); margin-right: 6px; }
+    .pause .range { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; font-size: 13px; color: var(--ink-2); }
+    .pause .range label { display: grid; gap: 4px; }
+    .pause .range input { font: 400 13.5px var(--mono); color: var(--ink); background: transparent; border: 0; border-bottom: 1.5px solid var(--ink); padding: 6px 2px; color-scheme: light dark; }
+    .pause .err { color: var(--red); font-size: 13px; }
+    .entry.paused { opacity: .55; }
+
     /* ---------- Notes under the masthead (problems) ---------- */
     .notes { padding: 16px 0 8px; display: grid; gap: 6px; }
     .notes:empty { display: none; }
@@ -529,12 +544,14 @@
       </div>
       <button id="check-now-btn" type="button" class="btn look">Look now</button>
       <div class="acts">
+        <button id="pause-btn" type="button" class="link lock" aria-expanded="false" aria-controls="pause-form">Pause</button>
         <button id="theme-btn" type="button" class="icon-btn"></button>
         <button id="logout-btn" type="button" class="link lock">Lock</button>
       </div>
     </header>
 
     <div class="pad">
+      <div id="pause" class="pause"></div>
       <div id="notes" class="notes"></div>
       <section id="panel-log" class="panel" role="tabpanel" aria-labelledby="tab-log" tabindex="0"></section>
       <section id="panel-channels" class="panel" role="tabpanel" aria-labelledby="tab-channels" tabindex="0" hidden></section>
@@ -573,6 +590,9 @@
         busyTests: new Set(),
         busyResetSlugs: new Set(),
         checkingNow: false,
+        pauseOpen: false,
+        pauseBusy: false,
+        pauseError: null,
         pollTimer: null,
         tickTimer: null,
         painted: new Map(), // container id -> last html, to skip no-op re-renders
@@ -593,6 +613,8 @@
         checkNow: [$("check-now-btn")],
         themeBtn: $("theme-btn"),
         logoutBtn: $("logout-btn"),
+        pauseBtn: $("pause-btn"),
+        pause: $("pause"),
         tabs: Array.from(document.querySelectorAll("[role=tab]")),
         panels: { log: $("panel-log"), channels: $("panel-channels"), shop: $("panel-shop"), activity: $("panel-activity") },
         marks: { log: $("mark-log"), channels: $("mark-channels"), shop: $("mark-shop") },
@@ -868,6 +890,7 @@
       function renderAll() {
         if (!state.status) return;
         renderClock();
+        renderPause();
         renderNotes();
         renderLog();
         renderChannels();
@@ -875,19 +898,86 @@
         renderActivity();
       }
 
+      // "until 18:30", "until Tue 9 Dec, 08:00": the day only when it is not today.
+      function formatWhen(epochMs) {
+        const d = new Date(epochMs);
+        const sameDay = d.toDateString() === new Date(nowMs()).toDateString();
+        const time = formatClock(epochMs, false);
+        return sameDay ? time : `${d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}, ${time}`;
+      }
+
+      const toLocalInput = (ms) => {
+        const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000);
+        return d.toISOString().slice(0, 16);
+      };
+
+      function renderPause() {
+        const s = state.status;
+        const p = s.pause;
+        const active = p && p.from <= nowMs();
+        el.pauseBtn.textContent = active ? "Paused" : "Pause";
+        el.pauseBtn.setAttribute("aria-expanded", String(state.pauseOpen));
+        let html = "";
+        if (p) {
+          html += active
+            ? `<p class="on">Not observing until <b>${esc(formatWhen(p.until))}</b>. No looks, holds or alerts until then.<button type="button" class="link" data-pause="resume" ${state.pauseBusy ? "disabled" : ""}>Resume now</button></p>`
+            : `<p class="on">A pause is scheduled from <b>${esc(formatWhen(p.from))}</b> to <b>${esc(formatWhen(p.until))}</b>.<button type="button" class="link" data-pause="resume" ${state.pauseBusy ? "disabled" : ""}>Cancel it</button></p>`;
+        }
+        if (state.pauseOpen) {
+          const start = nowMs();
+          html += `
+            <form id="pause-form" data-pause-form>
+              <div class="quick"><span>Pause for</span>
+                ${[[1, "1 hour"], [4, "4 hours"], [8, "8 hours"], [24, "1 day"], [72, "3 days"], [168, "1 week"]]
+                  .map(([h, l]) => `<button type="button" class="btn" data-pause-hours="${h}" ${state.pauseBusy ? "disabled" : ""}>${l}</button>`).join("")}
+              </div>
+              <div class="range">
+                <label>From<input type="datetime-local" name="from" value="${toLocalInput(start)}" /></label>
+                <label>Until<input type="datetime-local" name="until" required value="${toLocalInput(start + 8 * 3600_000)}" /></label>
+                <button type="submit" class="btn solid" ${state.pauseBusy ? "disabled" : ""}>Pause these dates</button>
+                <button type="button" class="link" data-pause="close">Close</button>
+              </div>
+              ${state.pauseError ? `<p class="err" role="alert">${esc(state.pauseError)}</p>` : ""}
+            </form>`;
+        }
+        paint(el.pause, html);
+      }
+
+      async function sendPause(body) {
+        state.pauseBusy = true;
+        state.pauseError = null;
+        renderPause();
+        try {
+          const updated = await apiFetch("/api/pause", body
+            ? { method: "PUT", body: JSON.stringify(body) }
+            : { method: "DELETE" });
+          state.pauseOpen = false;
+          if (updated) applyStatus(updated);
+        } catch (err) {
+          if (err instanceof AuthError) return;
+          state.pauseError = err.message;
+        } finally {
+          state.pauseBusy = false;
+          if (state.status) renderPause();
+        }
+      }
+
       function renderClock() {
         const s = state.status;
         const parts = [];
         if (s.lastCheckAt != null) parts.push(`<span class="last">last look <b>${esc(formatClock(s.lastCheckAt))}</b> · </span>`);
         else parts.push(`<span class="last">no look yet · </span>`);
-        if (state.checkingNow) parts.push(`looking <b>now</b>`);
+        if (s.pause && s.pause.from <= nowMs()) parts.push(`paused until <b>${esc(formatWhen(s.pause.until))}</b>`);
+        else if (state.checkingNow) parts.push(`looking <b>now</b>`);
         else if (s.nextCheckAt != null) {
           const rel = formatRelative(s.nextCheckAt);
           parts.push(rel === "now" || rel.endsWith("ago") ? `looking <b>now</b>` : `next look <b>${esc(rel)}</b>`);
         } else parts.push(`<span class="warn">not looking until the notes below are fixed</span>`);
         el.clock.innerHTML = parts.join("");
+        const paused = !!(s.pause && s.pause.from <= nowMs());
         for (const b of el.checkNow) {
-          b.disabled = state.checkingNow;
+          b.disabled = state.checkingNow || paused;
+          b.title = paused ? "Paused: resume to look" : "";
           b.textContent = state.checkingNow ? "Looking…" : "Look now";
         }
       }
@@ -1460,6 +1550,28 @@
           el.loginSubmit.disabled = false;
           el.loginSubmit.textContent = "Open the log";
         }
+      });
+
+      el.pauseBtn.addEventListener("click", () => {
+        state.pauseOpen = !state.pauseOpen;
+        state.pauseError = null;
+        renderPause();
+        if (state.pauseOpen) el.pause.querySelector("[data-pause-hours]")?.focus();
+      });
+      el.pause.addEventListener("click", (e) => {
+        const hours = e.target.closest("[data-pause-hours]")?.dataset.pauseHours;
+        if (hours) return sendPause({ from: null, until: nowMs() + Number(hours) * 3600_000 });
+        const action = e.target.closest("[data-pause]")?.dataset.pause;
+        if (action === "resume") sendPause(null);
+        if (action === "close") { state.pauseOpen = false; renderPause(); el.pauseBtn.focus(); }
+      });
+      el.pause.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const f = e.target;
+        const from = f.elements.from.value ? new Date(f.elements.from.value).getTime() : null;
+        const until = new Date(f.elements.until.value).getTime();
+        if (!Number.isFinite(until)) { state.pauseError = "Pick when the pause ends."; return renderPause(); }
+        sendPause({ from: from && from > nowMs() ? from : null, until });
       });
 
       el.logoutBtn.addEventListener("click", async () => {

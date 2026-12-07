@@ -5,6 +5,7 @@ import {
   CLAIM_TTL_MS,
   ClaimError,
   HOLD_MAX_MS,
+  PauseError,
   type State,
   handoff,
   initialState,
@@ -13,6 +14,7 @@ import {
   productStatuses,
   rearm,
   releaseForClaim,
+  setPause,
 } from "../src/monitor.ts";
 import { userscript } from "../src/userscript.ts";
 import {
@@ -570,4 +572,57 @@ test("the userscript is bound to this Worker and the shop, and never submits the
   assert.match(js, /^const WORKER = "https:\/\/stargazer\.example\.workers\.dev";$/m);
   assert.doesNotMatch(js, /\.submit\(|requestSubmit|turnstile/i);
   new Function("GM_xmlhttpRequest", js); // parses
+});
+
+const HOUR = 60 * 60_000;
+
+test("paused for 2 hours: no checks, no alerts; the restock is reported when it ends", async () => {
+  const w = new World();
+  const ctx = w.context();
+  let s = await setPause(ctx, start(), { from: null, until: T0 + 2 * HOUR });
+  w.stock = 3;
+  const fetchesBefore = w.cartWrites.length;
+  s = await w.run(ctx, s, 119); // T0 → T0+1h59m
+  s = await w.run(ctx, s); // T0+1h59m: still paused
+  assert.equal(s.products[SLUG].seen, null, "the shop was not even looked at");
+  assert.deepEqual(w.sent, []);
+  assert.equal(w.cartWrites.length, fetchesBefore);
+
+  s = await w.run(ctx, s); // T0+2h: pause over
+  assert.equal(s.pause, null);
+  assert.deepEqual(w.titles(), ["Comet Dust Candle is back in stock!"]);
+  assert.deepEqual(
+    s.events.filter((e) => /^Observation/.test(e.message)).map((e) => e.message),
+    ["Observation resumed", "Observation paused"],
+  );
+});
+
+test("a scheduled pause starts on its date and stops the running alert", async () => {
+  const w = new World();
+  const ctx = w.context({ CART_COOKIE: "" });
+  w.stock = 1;
+  let s = await setPause(ctx, start(), { from: T0 + 10 * 60_000, until: T0 + 24 * HOUR });
+  s = await w.run(ctx, s, 10); // T0: not paused yet, alert raised and held in stargazer's cart
+  assert.equal(s.products[SLUG].watch.kind, "alerted");
+  assert.deepEqual(Object.keys(w.cart("own-1.sig")), [PRODUCT_ID]);
+
+  s = await w.run(ctx, s); // T0+10m: the pause begins
+  assert.equal(s.products[SLUG].watch.kind, "watching");
+  assert.deepEqual(w.cancelledReceipts, ["r1"], "the emergency alert stops ringing");
+  assert.deepEqual(w.cart("own-1.sig"), {}, "stargazer's hold is released");
+});
+
+test("resuming early, and invalid pause windows", async () => {
+  const w = new World();
+  const ctx = w.context();
+  let s = await setPause(ctx, start(), { from: null, until: T0 + HOUR });
+  s = await setPause(ctx, s, null);
+  assert.equal(s.pause, null);
+  w.stock = 1;
+  s = await w.run(ctx, s);
+  assert.equal(w.sent.length, 1, "watching again right away");
+
+  await assert.rejects(setPause(ctx, s, { from: null, until: T0 - 1 }), PauseError);
+  await assert.rejects(setPause(ctx, s, { from: T0 + 2 * HOUR, until: T0 + HOUR }), PauseError);
+  await assert.rejects(setPause(ctx, s, { from: null, until: T0 + 400 * 24 * HOUR }), PauseError);
 });
