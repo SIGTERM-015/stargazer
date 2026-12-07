@@ -456,7 +456,7 @@ test("state saved before shop adapters keeps its alerts and holds", async () => 
     token: TOKEN1,
     delivered: true,
     receipt: "r9",
-    hold: { itemId: PRODUCT_ID, quantity: 1, cart: { kind: "user" }, until: T0 + 60 * 60_000 },
+    hold: { adapter: "next-cart", itemId: PRODUCT_ID, quantity: 1, cart: { kind: "user" }, until: T0 + 60 * 60_000 },
   });
   assert.deepEqual(s.memos, { "https://shop.example": { actionId: ACTION } });
   assert.deepEqual(s.events, [{ at: T0, level: "info", product: SLUG, message: "Stock 0 → 2" }]);
@@ -713,4 +713,67 @@ test("resuming early, and invalid pause windows", async () => {
   await assert.rejects(setPause(ctx, s, { from: null, until: T0 - 1 }), PauseError);
   await assert.rejects(setPause(ctx, s, { from: T0 + 2 * HOUR, until: T0 + HOUR }), PauseError);
   await assert.rejects(setPause(ctx, s, { from: null, until: T0 + 400 * 24 * HOUR }), PauseError);
+});
+
+test("after an upgrade, opening the alert before any check still frees stargazer's hold and starts checkout", async () => {
+  const w = new World();
+  const ctx = w.context({ CART_COOKIE: "" });
+  w.validCookies.add("own-9.sig");
+  w.carts.set("own-9.sig", new Map([[PRODUCT_ID, { quantity: 1, expiresAt: T0 + RESERVATION_MS }]]));
+  const v1 = {
+    shop: "https://shop.example",
+    shopListingUrl: SHOP_URL,
+    actionId: ACTION,
+    products: {
+      [SLUG]: {
+        watch: {
+          kind: "alerted",
+          at: T0,
+          token: TOKEN1,
+          delivered: true,
+          receipt: null,
+          hold: {
+            productId: PRODUCT_ID,
+            quantity: 1,
+            cart: { kind: "own", cookie: "own-9.sig" },
+            until: T0 + RESERVATION_MS,
+          },
+        },
+        seen: {
+          id: PRODUCT_ID,
+          name: "Comet Dust Candle",
+          priceCents: 5000,
+          currency: "EUR",
+          price: "€50.00",
+          imagePath: "5000-comet.webp",
+          imageUrl: null,
+          stock: 2,
+          maxPerOrder: null,
+          checkedAt: T0,
+        },
+      },
+    },
+    claims: { "11111111-1111-4111-8111-111111111111": { slug: SLUG, heldInYourCart: false, expiresAt: T0 + 60_000 } },
+    events: [],
+  };
+  const opened = await openAlert(ctx, upgrade(v1), TOKEN1);
+  assert.deepEqual(w.cart("own-9.sig"), {}, "the hold in stargazer's cart is released");
+  assert.match(opened.url, /#stargazer=/);
+  const { value } = await handoff(ctx, opened.state, "11111111-1111-4111-8111-111111111111");
+  assert.equal(value.product.productId, PRODUCT_ID, "a checkout opened before the upgrade carries on");
+});
+
+test("one spelling per product: host case, default port, trailing slash and fragment", () => {
+  const w = new World();
+  const a = w.context({ PRODUCTS: "https://Shop.Example:443/es/shop/comet-dust-candle/#top" }).config.products;
+  const b = w.context({ SHOP_URL: "https://shop.example/es/shop/", PRODUCTS: SLUG }).config.products;
+  assert.deepEqual(a, [PRODUCT_URL]);
+  assert.deepEqual(b, [PRODUCT_URL]);
+});
+
+test("commas inside a product URL stay in it", () => {
+  const w = new World();
+  const products = w.context({ PRODUCTS: `https://other.example/p?size=m,l, ${SLUG},https://other.example/q` }).config
+    .products;
+  assert.deepEqual(products, ["https://other.example/p?size=m,l", PRODUCT_URL, "https://other.example/q"]);
 });

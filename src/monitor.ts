@@ -14,6 +14,8 @@ import {
   type Memo,
   adapterById,
   fetchPage,
+  lastSegment,
+  normalizeUrl,
   readPage,
 } from "./shops/index.ts";
 
@@ -22,6 +24,8 @@ import {
 export type Cart = { kind: "user" } | { kind: "own"; cookie: string };
 
 export interface Hold {
+  // The adapter whose cart holds it: releasing never depends on how the page reads later.
+  adapter: string;
   itemId: string;
   quantity: number;
   cart: Cart;
@@ -129,8 +133,7 @@ const originOf = (url: string) => new URL(url).origin;
 /** Short, readable name for a product URL: "shop.example · comet-dust-candle". */
 export function productLabel(url: string): string {
   const u = new URL(url);
-  const last = decodeURIComponent(u.pathname.replace(/\/+$/, "").split("/").pop() || u.hostname);
-  return `${u.hostname.replace(/^www\./, "")} · ${last}`;
+  return `${u.hostname.replace(/^www\./, "")} · ${lastSegment(u) || u.hostname}`;
 }
 
 const nameOf = (url: string, seen: Seen | null) => seen?.name ?? productLabel(url);
@@ -143,14 +146,54 @@ function log(state: State, ctx: Pick<Context, "now">, level: LogEvent["level"], 
 // --- state upgrades ---------------------------------------------------------------------------
 
 // State written before shop adapters: one shop (`shop`, `shopListingUrl`), products keyed by slug.
+interface SeenV1 {
+  id?: string;
+  name: string;
+  priceCents?: number;
+  currency?: string;
+  price?: string | null;
+  imagePath?: string | null;
+  imageUrl?: string | null;
+  stock: number;
+  maxPerOrder?: number | null;
+  checkedAt: number;
+}
+
 interface StateV1 {
   shop?: string | null;
   shopListingUrl?: string | null;
   actionId?: string | null;
-  products?: Record<string, { watch: Watch & { hold?: { productId?: string } | null } }>;
+  products?: Record<string, { watch: Watch; seen?: SeenV1 | null }>;
+  claims?: Record<string, { slug: string; heldInYourCart: boolean; expiresAt: number }>;
   events?: (LogEvent & { slug?: string | null })[];
   pause?: State["pause"];
   [key: string]: unknown;
+}
+
+function upgradeSeen(slug: string, seen: SeenV1 | null | undefined): Seen | null {
+  if (!seen) return null;
+  const item: CartItem | null =
+    seen.id && typeof seen.priceCents === "number" && seen.currency
+      ? {
+          id: seen.id,
+          slug,
+          name: seen.name,
+          priceCents: seen.priceCents,
+          currency: seen.currency,
+          imagePath: seen.imagePath ?? null,
+          maxPerOrder: seen.maxPerOrder ?? null,
+        }
+      : null;
+  return {
+    adapter: "next-cart",
+    name: seen.name,
+    price: seen.price ?? null,
+    imageUrl: seen.imageUrl ?? null,
+    available: seen.stock > 0,
+    stock: seen.stock,
+    cartItem: item,
+    checkedAt: seen.checkedAt,
+  };
 }
 
 /** Brings stored state of any earlier version up to date, keeping holds and alerts. */
@@ -160,18 +203,23 @@ export function upgrade(stored: unknown): State {
   const old = stored as StateV1;
   const state = initialState();
   if (old.shop && old.shopListingUrl) {
+    const urlOf = (slug: string) => normalizeUrl(`${old.shopListingUrl}/${encodeURIComponent(slug)}`);
     for (const [slug, ps] of Object.entries(old.products ?? {})) {
       const watch = structuredClone(ps.watch) as Watch;
       if (watch.kind === "alerted" && watch.hold) {
-        const hold = watch.hold as Hold & { productId?: string };
+        const hold = watch.hold as Partial<Hold> & { productId?: string };
         watch.hold = {
+          adapter: "next-cart",
           itemId: hold.itemId ?? hold.productId ?? "",
-          quantity: hold.quantity,
-          cart: hold.cart,
-          until: hold.until,
+          quantity: hold.quantity ?? 1,
+          cart: hold.cart ?? { kind: "user" },
+          until: hold.until ?? null,
         };
       }
-      state.products[`${old.shopListingUrl}/${encodeURIComponent(slug)}`] = { watch, seen: null };
+      state.products[urlOf(slug)] = { watch, seen: upgradeSeen(slug, ps.seen) };
+    }
+    for (const [id, c] of Object.entries(old.claims ?? {})) {
+      state.claims[id] = { url: urlOf(c.slug), heldInYourCart: c.heldInYourCart, expiresAt: c.expiresAt };
     }
     if (old.actionId) state.memos[old.shop] = { actionId: old.actionId };
   }
@@ -508,17 +556,24 @@ const cartOf = (state: State, url: string): CartAdapter | null => {
   return (id && adapterById(id)?.cart) || null;
 };
 
+const holdCart = (hold: Hold): CartAdapter | null => adapterById(hold.adapter)?.cart ?? null;
+
 /**
- * The shop the cart cookie belongs to: the first watched product whose shop takes reservations.
- * The cookie is never sent anywhere else.
+ * The product whose shop the cart cookie belongs to: the first watched product whose shop takes
+ * reservations. The cookie is never sent to any other origin.
  */
-function cookieOrigin(ctx: Context, state: State): string | null {
-  const url = ctx.config.products.find((u) => cartOf(state, u));
-  return url ? originOf(url) : null;
+function cookieProduct(ctx: Context, state: State): { url: string; cart: CartAdapter } | null {
+  for (const url of ctx.config.products) {
+    const cart = cartOf(state, url);
+    if (cart) return { url, cart };
+  }
+  return null;
 }
 
-const userCookie = (ctx: Context, state: State, url: string) =>
-  ctx.config.cookie && cookieOrigin(ctx, state) === originOf(url) ? ctx.config.cookie : null;
+function userCookie(ctx: Context, state: State, url: string): string | null {
+  const owner = cookieProduct(ctx, state);
+  return ctx.config.cookie && owner && originOf(owner.url) === originOf(url) ? ctx.config.cookie : null;
+}
 
 async function reserve(
   ctx: Context,
@@ -549,7 +604,10 @@ async function reserve(
   const cart: Cart = write.issuedCookie
     ? { kind: "own", cookie: write.issuedCookie }
     : (prev?.cart ?? { kind: "user" });
-  return { hold: { itemId: item.id, quantity: line.quantity, cart, until: line.expiresAt }, failure: null };
+  return {
+    hold: { adapter: look.adapter.id, itemId: item.id, quantity: line.quantity, cart, until: line.expiresAt },
+    failure: null,
+  };
 }
 
 const quantityFor = (ctx: Context, stock: number | null, maxPerOrder: number | null) =>
@@ -557,7 +615,7 @@ const quantityFor = (ctx: Context, stock: number | null, maxPerOrder: number | n
 
 async function freeOwnHold(ctx: Context, state: State, url: string, hold: Hold): Promise<void> {
   if (hold.cart.kind !== "own") return;
-  const cart = cartOf(state, url);
+  const cart = holdCart(hold);
   if (!cart) return;
   try {
     await cart.write(ctx.transport.fetch, memo(state, url), {
@@ -574,17 +632,16 @@ async function freeOwnHold(ctx: Context, state: State, url: string, hold: Hold):
 // Daily, and whenever the cookie changes: asks the shop whether it still accepts the user's cookie.
 async function checkCookie(ctx: Context, state: State): Promise<void> {
   const cookie = ctx.config.cookie;
-  const origin = cookieOrigin(ctx, state);
-  if (cookie === null || origin === null) {
+  const owner = cookieProduct(ctx, state);
+  if (cookie === null || owner === null) {
     state.cookieCheck = null;
     return;
   }
+  const origin = originOf(owner.url);
   const last = state.cookieCheck;
   const same = last?.cookie === cookie && last.origin === origin;
   if (same && ctx.now() - last.at < COOKIE_CHECK_EVERY_MS) return;
-  const url = ctx.config.products.find((u) => originOf(u) === origin) as string;
-  const cart = cartOf(state, url) as CartAdapter;
-  const valid = await cart.accepts(ctx.transport.fetch, memo(state, url), url, cookie);
+  const valid = await owner.cart.accepts(ctx.transport.fetch, memo(state, owner.url), owner.url, cookie);
   state.cookieCheck = { cookie, origin, valid, at: ctx.now() };
   if (valid || (same && !last.valid)) return;
   const m = messages[ctx.config.language];

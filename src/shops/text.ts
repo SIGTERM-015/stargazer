@@ -41,10 +41,16 @@ function read(page: Page, rules: readonly StockRule[]): Listing | null {
   const found = visibleText(page.html).includes(rule.text.toLowerCase());
   const title = meta(page.html, "og:title") ?? page.html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] ?? null;
   const image = meta(page.html, "og:image");
+  let imageUrl: string | null = null;
+  try {
+    imageUrl = image ? new URL(decode(image), page.url).href : null;
+  } catch {
+    // An unusable image URL is no reason to miss a restock.
+  }
   return {
     name: title ? decode(title).trim() : null,
     price: null,
-    imageUrl: image ? new URL(decode(image), page.url).href : null,
+    imageUrl,
     available: rule.when === "sold out" ? !found : found,
     stock: null,
     cartItem: null,

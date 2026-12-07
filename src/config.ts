@@ -2,7 +2,7 @@
 // else the Worker variable/secret of the same name, else unset.
 
 import type { ChannelId, FieldInfo, GroupId } from "./api.ts";
-import { type StockRule, parseRules } from "./shops/index.ts";
+import { type StockRule, normalizeUrl, parseRules, splitProducts } from "./shops/index.ts";
 
 export type Language = "en" | "es";
 
@@ -96,7 +96,7 @@ export const FIELDS: readonly FieldDef[] = [
     placeholder: "https://shop.example/en/shop/blue-nebula-tea",
     multiline: true,
     validate: (v) => {
-      const bad = list(v).filter((s) => !SLUG.test(s) && !isHttps(s));
+      const bad = splitProducts(v).filter((s) => !SLUG.test(s) && !isHttps(s));
       if (bad.length) throw new Error(`not a product URL or slug: ${bad.join(", ")}`);
     },
   },
@@ -355,11 +355,11 @@ export function resolve(env: Record<string, unknown>, ui: Values, hasEmailBindin
   if ((values.EMAIL_TO || values.EMAIL_FROM) && !hasEmailBinding) {
     problems.push("Email needs the EMAIL send_email binding in wrangler.jsonc.");
   }
-  const listingUrl = values.SHOP_URL ? values.SHOP_URL.split(/[?#]/)[0].replace(/\/+$/, "") : null;
+  const listingUrl = values.SHOP_URL ? normalizeUrl(values.SHOP_URL.split(/[?#]/)[0]) : null;
   const products: string[] = [];
-  for (const entry of list(values.PRODUCTS ?? "")) {
-    if (isHttps(entry)) products.push(new URL(entry).href.split("#")[0]);
-    else if (listingUrl) products.push(`${listingUrl}/${encodeURIComponent(entry)}`);
+  for (const entry of splitProducts(values.PRODUCTS ?? "")) {
+    if (isHttps(entry)) products.push(normalizeUrl(entry));
+    else if (listingUrl) products.push(normalizeUrl(`${listingUrl}/${encodeURIComponent(entry)}`));
     else problems.push(`Products (PRODUCTS) "${entry}" is a slug; write the full product URL or set the shop URL.`);
   }
   if (products.length === 0 && !problems.some((p) => p.startsWith("Products"))) {

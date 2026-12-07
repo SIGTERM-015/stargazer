@@ -721,15 +721,40 @@
         return sec % 60 === 0 && sec >= 60 ? `every ${sec / 60} min` : `every ${sec} s`;
       }
 
-      function parseList(raw) {
-        return String(raw || "").split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+      // PRODUCTS entries are URLs, or slugs under the shop URL; the picker works with URLs.
+      // Same spelling as the server (src/shops/url.ts), so the picker recognises what is already watched.
+      function normalizeUrl(value) {
+        try {
+          const u = new URL(value);
+          u.hash = "";
+          if (u.pathname.length > 1) u.pathname = u.pathname.replace(/\/+$/, "");
+          return u.href;
+        } catch {
+          return value;
+        }
       }
 
-      // PRODUCTS entries are URLs, or slugs under the shop URL; the picker works with URLs.
+      // Like the server: a comma inside a URL belongs to it unless another URL follows.
+      function splitProducts(value) {
+        const out = [];
+        for (const token of String(value || "").split(/\s+/).filter(Boolean)) {
+          const items = [];
+          for (const piece of token.split(",")) {
+            if (!piece) continue;
+            const last = items.length - 1;
+            if (last >= 0 && /^https?:\/\//i.test(items[last]) && !/^https?:\/\//i.test(piece)) items[last] += "," + piece;
+            else items.push(piece);
+          }
+          out.push(...items);
+        }
+        return out;
+      }
+
       function productUrls(raw) {
         const shopField = (state.status?.fields || []).find((f) => f.key === "SHOP_URL");
-        const base = (shopField && draftValue(shopField) || "").split(/[?#]/)[0].replace(/\/+$/, "");
-        return parseList(raw).map((e) => (/^https?:\/\//.test(e) ? e : base ? `${base}/${encodeURIComponent(e)}` : e));
+        const base = (shopField && draftValue(shopField) || "").split(/[?#]/)[0];
+        return splitProducts(raw).map((e) =>
+          normalizeUrl(/^https?:\/\//i.test(e) ? e : base ? `${normalizeUrl(base)}/${encodeURIComponent(e)}` : e));
       }
 
       // A stable DOM id for a product URL.

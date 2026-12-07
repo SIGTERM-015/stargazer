@@ -2,6 +2,7 @@
 // and reserve stock through a `writeCartLine` server action bound to the `__Host-cart_id` cookie.
 // Product pages live at <listing>/<slug>; checkout at <listing>/../checkout.
 
+import { lastSegment } from "./url.ts";
 import type { Adapter, CartAdapter, CartResult, CartWrite, CatalogEntry, Fetch, Listing, Memo, Page } from "./types.ts";
 
 // A product id that cannot exist: writing quantity 0 for it touches nothing, but still tells us
@@ -18,7 +19,6 @@ export class UnknownActionError extends Error {}
 // The RSC payload is embedded as escaped JSON strings inside <script> tags.
 const unescape = (html: string) => html.replaceAll('\\"', '"');
 const imageUrl = (origin: string, path: string | undefined) => (path ? `${origin}/uploads/${path}` : null);
-const slugOf = (url: URL) => decodeURIComponent(url.pathname.replace(/\/+$/, "").split("/").pop() ?? "");
 
 function formatPrice(cents: number, currency: string): string {
   return new Intl.NumberFormat("en", { style: "currency", currency }).format(cents / 100);
@@ -28,7 +28,7 @@ const PRODUCT =
   /\{"productId":"([0-9a-f-]{36})","slug":"([^"]+)","name":"((?:[^"\\]|\\.)*)","priceCents":(\d+),"currency":"([A-Z]{3})","stock":(\d+),"maxPerOrder":(null|\d+)(?:,"imagePath":"([^"]+)")?/g;
 
 function read(page: Page): Listing | null {
-  const slug = slugOf(page.url);
+  const slug = lastSegment(page.url);
   for (const m of unescape(page.html).matchAll(PRODUCT)) {
     if (m[2] !== slug) continue;
     const stock = Number(m[6]);
@@ -158,7 +158,9 @@ const cart: CartAdapter = {
   async browserCart(fetch, memo, productUrl) {
     if (!memo.actionId) memo.actionId = await discoverCartAction(fetch, productUrl);
     // …/es/shop/<slug> → …/es/checkout
-    return { checkoutUrl: new URL("../checkout", productUrl).href, actionId: memo.actionId };
+    const product = new URL(productUrl);
+    product.pathname = product.pathname.replace(/\/+$/, "");
+    return { checkoutUrl: new URL("../checkout", product).href, actionId: memo.actionId };
   },
 };
 
